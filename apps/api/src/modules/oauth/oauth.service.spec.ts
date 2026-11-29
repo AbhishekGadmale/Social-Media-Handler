@@ -905,39 +905,47 @@ describe('OAuthService', () => {
     });
 
     it('uses profileCreds for tokens/expiry and falls back to credentials.scopes when profileCreds omits scopes', async () => {
-      const url = await service.generateAuthUrl(
-        SocialProvider.FACEBOOK,
-        userId,
-        workspaceId,
-        'http://localhost/callback',
-      );
-      const state = new URL(url).searchParams.get('state')!;
-      const userExpiresAt = new Date(Date.now() + 3600 * 1000);
+      const prevMetaId = process.env.META_CLIENT_ID;
+      const prevMetaSecret = process.env.META_CLIENT_SECRET;
+      process.env.META_CLIENT_ID = 'test-meta-client';
+      process.env.META_CLIENT_SECRET = 'test-meta-secret';
 
-      const provider = providerRegistry.get('facebook');
-      const exchangeSpy = vi
-        .spyOn(provider!, 'exchangeAuthorizationCode')
-        .mockResolvedValue({
-          accessToken: 'exchanged-user-token',
-          refreshToken: 'exchanged-user-refresh',
-          expiresAt: userExpiresAt,
-          scopes: ['pages_read_engagement', 'pages_manage_posts'],
-        });
-
-      const profilesSpy = vi.spyOn(provider!, 'getProfiles').mockResolvedValue([
-        {
-          profile: {
-            id: 'fb-page-only',
-            name: 'Scoped Fallback Page',
-            provider: 'FACEBOOK',
-          },
-          credentials: {
-            accessToken: 'page-token-without-scopes',
-          },
-        },
-      ]);
+      let exchangeSpy: { mockRestore(): void } | undefined;
+      let profilesSpy: { mockRestore(): void } | undefined;
 
       try {
+        const url = await service.generateAuthUrl(
+          SocialProvider.FACEBOOK,
+          userId,
+          workspaceId,
+          'http://localhost/callback',
+        );
+        const state = new URL(url).searchParams.get('state')!;
+        const userExpiresAt = new Date(Date.now() + 3600 * 1000);
+
+        const provider = providerRegistry.get('facebook');
+        exchangeSpy = vi
+          .spyOn(provider!, 'exchangeAuthorizationCode')
+          .mockResolvedValue({
+            accessToken: 'exchanged-user-token',
+            refreshToken: 'exchanged-user-refresh',
+            expiresAt: userExpiresAt,
+            scopes: ['pages_read_engagement', 'pages_manage_posts'],
+          });
+
+        profilesSpy = vi.spyOn(provider!, 'getProfiles').mockResolvedValue([
+          {
+            profile: {
+              id: 'fb-page-only',
+              name: 'Scoped Fallback Page',
+              provider: 'FACEBOOK',
+            },
+            credentials: {
+              accessToken: 'page-token-without-scopes',
+            },
+          },
+        ]);
+
         await service.handleOAuthCallback(
           SocialProvider.FACEBOOK,
           userId,
@@ -970,8 +978,12 @@ describe('OAuthService', () => {
           'pages_manage_posts',
         ]);
       } finally {
-        exchangeSpy.mockRestore();
-        profilesSpy.mockRestore();
+        exchangeSpy?.mockRestore();
+        profilesSpy?.mockRestore();
+        if (prevMetaId === undefined) delete process.env.META_CLIENT_ID;
+        else process.env.META_CLIENT_ID = prevMetaId;
+        if (prevMetaSecret === undefined) delete process.env.META_CLIENT_SECRET;
+        else process.env.META_CLIENT_SECRET = prevMetaSecret;
       }
     });
 
