@@ -6699,3 +6699,33 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - `Docker Build & Smoke Test`: completed / `success` (`10:34:45Z`–`10:43:41Z`)
   - Standing note: CI re-runs on the docs head commit adding §92 and must be verified 6/6 green before owner merge.
 - **Release Gate**: Do NOT merge without independent review. Live deployment remains **STRICT NO-GO**.
+
+## 94. Single-Profile OAuth Callback Page Token Resolution (Meta Error 200 Fix)
+
+- **Pull Request**: [#107](https://github.com/AbhishekGadmale/Social-Media-Handler/pull/107) (Note: §94 requested directly while §92 is the latest merged section on `main`)
+- **Branch**: `fix/oauth-single-profile-token` (base `main` at `45bcf556874140afa6263006933d49861a983988`)
+- **PR Head at Code+Test CI Verification**: `a34d1684bad29f71c1f5e3476f9a00c0b2b6fa01` (initial code commit `5482f8afa49cb4d26e997c7388c7cd085359c5cc`)
+- **Root Cause & Fix**:
+  - **Bug**: In `apps/api/src/modules/oauth/oauth.service.ts` (`OAuthService.handleOAuthCallback`), when `provider.getProfiles(credentials)` returned more than one profile, `processDiscoverySelection()` already resolved `entry.credentials || session.sharedCredentials` and stored each Page's own access token. When `getProfiles` returned exactly one profile (e.g., a single Facebook Page with no linked Instagram account), the single-profile path ignored `profiles[0].credentials` and encrypted/stored the exchanged user token (`credentials`) along with the user token's `expiresAt` and `scopes`. Publishing to a Facebook Page with a user token fails with Meta Graph error `200` (`MISSING_PERMISSION`).
+  - **Fix**: Updated the single-profile path in `apps/api/src/modules/oauth/oauth.service.ts` (lines 383–433) to mirror the batch path:
+    - Resolve `const profileCreds = profiles[0].credentials || credentials;` and `const grantedScopes = profileCreds.scopes || credentials.scopes || [];`.
+    - Pass `grantedScopes` to `provider.getCapabilities?.(...)` and `upsertWithConnection(...)`.
+    - Encrypt `profileCreds.accessToken` and `profileCreds.refreshToken` (only when `profileCreds.refreshToken` is present), and store `expiresAt: profileCreds.expiresAt`.
+  - **Preserved Invariants**: No changes to `MetaProvider`, Graph API version/endpoints/scopes, discovery flow (`profiles.length > 1`), batch selection path (`processDiscoverySelection`), or providers whose `getProfiles` omits `credentials` (preserved via `|| credentials` fallback).
+- **Verification & Test Deltas**:
+  - `apps/api/src/modules/oauth/oauth.service.spec.ts`: counted `18 -> 21` `it()` blocks (**+3 tests**, **21/21 PASS**, no existing test expectations changed):
+    1. *Meta single-Page Page token test*: exercises real `MetaProvider` via `nock` for a single Facebook Page (`profiles[0].credentials.accessToken`) and decrypts the persisted token to verify it equals the Page token (not the exchanged user token), `encryptedRefreshToken` is `null`, `expiresAt` is `undefined`, and capabilities resolve `['ACCOUNT_READ', 'POST_PUBLISH']`.
+    2. *Profile credentials scope fallback test*: verifies that when `profiles[0].credentials` omits `scopes`, `refreshToken`, and `expiresAt`, the stored access token uses `profileCreds.accessToken` without leaking user `refreshToken`/`expiresAt`, while capabilities and `grantedScopes` fall back to `credentials.scopes`.
+    3. *No-profile-credentials regression test*: verifies providers returning a single profile without `credentials` (e.g., LinkedIn) still store the exchanged user `accessToken`, `refreshToken`, `expiresAt`, and `grantedScopes`.
+  - `@agency-os/providers`: **15/15 test files, 250/250 tests PASS** (`meta.provider.oauth.spec.ts` 32/32 PASS), lint 0 errors, typecheck 0 errors.
+  - `@agency-os/api` OAuth & Accounts suites: **6/6 test files, 73/73 tests PASS**; `tsc --noEmit --incremental false` 0 errors; ESLint 0 errors on touched files; Prettier check (`--end-of-line auto`) PASS; `nest build` PASS.
+  - External & Live Verification: Direct Graph API Explorer `POST /{pageId}/feed` using the Meta Page token succeeds (returning a post id), confirming Page token validity and permissions (`pages_read_engagement`, `pages_manage_posts`); post-merge, owner re-tests a fresh single-Page Facebook connect followed by text-only and image publishes from the app.
+- **CI Quality Gates on PR Head `a34d1684bad29f71c1f5e3476f9a00c0b2b6fa01` (6/6 Green, 2026-11-29)**:
+  - `GitGuardian Security Checks`: completed / `success` (`08:18:48Z`–`08:18:49Z`)
+  - `Application Builds`: completed / `success` (`08:18:52Z`–`08:19:49Z`)
+  - `API E2E Tests`: completed / `success` (`08:18:52Z`–`08:20:22Z`)
+  - `Code Quality (Lint & Typecheck)`: completed / `success` (`08:18:52Z`–`08:20:28Z`)
+  - `Tests`: completed / `success` (`08:18:52Z`–`08:20:58Z`)
+  - `Docker Build & Smoke Test`: completed / `success` (`08:18:52Z`–`08:27:30Z`)
+  - Standing note: CI re-runs on the §94 docs commit and must be confirmed 6/6 green on the re-resolved PR #107 head before owner merge.
+- **Release Gate**: Do NOT merge without Muse's independent review and 6/6 green CI on the PR #107 docs head. Live deployment remains **STRICT NO-GO**.
