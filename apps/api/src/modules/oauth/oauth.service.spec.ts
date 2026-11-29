@@ -5,6 +5,7 @@ import { EntitlementsService } from '../billing/entitlements.service';
 import {
   SocialAccountRepository,
   encrypt,
+  decrypt,
   generateId,
   SocialProvider,
 } from '@agency-os/database';
@@ -805,6 +806,250 @@ describe('OAuthService', () => {
         workspaceId,
         expect.any(Array),
       );
+    });
+  });
+
+  describe('single-profile credentials resolution', () => {
+    const userId = 'b0e4c6c0-6f0a-47b8-80e9-74f4b4c730e2';
+    const workspaceId = 'f3e098a0-2f94-4d89-9e8c-5a9d82136e09';
+
+    it('stores the Page token from profiles[0].credentials when Meta returns a single profile', async () => {
+      const prevMetaId = process.env.META_CLIENT_ID;
+      const prevMetaSecret = process.env.META_CLIENT_SECRET;
+      process.env.META_CLIENT_ID = 'test-meta-client';
+      process.env.META_CLIENT_SECRET = 'test-meta-secret';
+
+      try {
+        const url = await service.generateAuthUrl(
+          SocialProvider.FACEBOOK,
+          userId,
+          workspaceId,
+          'http://localhost/callback',
+        );
+        const state = new URL(url).searchParams.get('state')!;
+
+        nock('https://graph.facebook.com')
+          .get('/v20.0/oauth/access_token')
+          .query((q) => q.code === 'meta-code-123')
+          .reply(200, { access_token: 'short-user-token' });
+
+        nock('https://graph.facebook.com')
+          .get('/v20.0/oauth/access_token')
+          .query((q) => q.grant_type === 'fb_exchange_token')
+          .reply(200, { access_token: 'long-user-token', expires_in: 5184000 });
+
+        nock('https://graph.facebook.com')
+          .get('/v20.0/me/accounts')
+          .query((q) => q.access_token === 'long-user-token')
+          .reply(200, {
+            data: [
+              {
+                id: 'fb-page-999',
+                name: 'Lone Facebook Page',
+                access_token: 'page-token-secret-xyz',
+              },
+            ],
+          });
+
+        const result = await service.handleOAuthCallback(
+          SocialProvider.FACEBOOK,
+          userId,
+          state,
+          'meta-code-123',
+          'http://localhost/callback',
+        );
+
+        expect(result).toEqual({
+          requiresSelection: false,
+          workspaceId,
+          socialAccountId: 'account-123',
+          isNew: true,
+        });
+
+        expect(mockPrisma.upsertWithConnection).toHaveBeenCalledWith(
+          workspaceId,
+          expect.objectContaining({
+            provider: SocialProvider.FACEBOOK,
+            externalId: 'fb-page-999',
+            name: 'Lone Facebook Page',
+            capabilities: ['ACCOUNT_READ', 'POST_PUBLISH'],
+          }),
+          expect.any(Object),
+        );
+
+        const connCall = mockPrisma.upsertWithConnection.mock.calls[0][2];
+        const storedToken = decrypt({
+          encrypted: connCall.encryptedAccessToken,
+          iv: connCall.accessTokenIv,
+          authTag: connCall.accessTokenAuthTag,
+          keyVersion: connCall.keyVersion,
+        });
+
+        expect(storedToken).toBe('page-token-secret-xyz');
+        expect(storedToken).not.toBe('long-user-token');
+        expect(connCall.encryptedRefreshToken).toBeNull();
+        expect(connCall.expiresAt).toBeUndefined();
+        expect(connCall.grantedScopes).toEqual([
+          'pages_show_list',
+          'pages_read_engagement',
+          'pages_manage_posts',
+          'instagram_basic',
+          'instagram_content_publish',
+        ]);
+      } finally {
+        if (prevMetaId === undefined) delete process.env.META_CLIENT_ID;
+        else process.env.META_CLIENT_ID = prevMetaId;
+        if (prevMetaSecret === undefined) delete process.env.META_CLIENT_SECRET;
+        else process.env.META_CLIENT_SECRET = prevMetaSecret;
+      }
+    });
+
+    it('uses profileCreds for tokens/expiry and falls back to credentials.scopes when profileCreds omits scopes', async () => {
+      const url = await service.generateAuthUrl(
+        SocialProvider.FACEBOOK,
+        userId,
+        workspaceId,
+        'http://localhost/callback',
+      );
+      const state = new URL(url).searchParams.get('state')!;
+      const userExpiresAt = new Date(Date.now() + 3600 * 1000);
+
+      const provider = providerRegistry.get('facebook');
+      const exchangeSpy = vi
+        .spyOn(provider!, 'exchangeAuthorizationCode')
+        .mockResolvedValue({
+          accessToken: 'exchanged-user-token',
+          refreshToken: 'exchanged-user-refresh',
+          expiresAt: userExpiresAt,
+          scopes: ['pages_read_engagement', 'pages_manage_posts'],
+        });
+
+      const profilesSpy = vi.spyOn(provider!, 'getProfiles').mockResolvedValue([
+        {
+          profile: {
+            id: 'fb-page-only',
+            name: 'Scoped Fallback Page',
+            provider: 'FACEBOOK',
+          },
+          credentials: {
+            accessToken: 'page-token-without-scopes',
+          },
+        },
+      ]);
+
+      try {
+        await service.handleOAuthCallback(
+          SocialProvider.FACEBOOK,
+          userId,
+          state,
+          'auth-code-123',
+          'http://localhost/callback',
+        );
+
+        expect(mockPrisma.upsertWithConnection).toHaveBeenCalledWith(
+          workspaceId,
+          expect.objectContaining({
+            capabilities: ['ACCOUNT_READ', 'POST_PUBLISH'],
+          }),
+          expect.any(Object),
+        );
+
+        const connCall = mockPrisma.upsertWithConnection.mock.calls[0][2];
+        const storedToken = decrypt({
+          encrypted: connCall.encryptedAccessToken,
+          iv: connCall.accessTokenIv,
+          authTag: connCall.accessTokenAuthTag,
+          keyVersion: connCall.keyVersion,
+        });
+
+        expect(storedToken).toBe('page-token-without-scopes');
+        expect(connCall.encryptedRefreshToken).toBeNull();
+        expect(connCall.expiresAt).toBeUndefined();
+        expect(connCall.grantedScopes).toEqual([
+          'pages_read_engagement',
+          'pages_manage_posts',
+        ]);
+      } finally {
+        exchangeSpy.mockRestore();
+        profilesSpy.mockRestore();
+      }
+    });
+
+    it('falls back to exchanged user credentials when the single returned profile carries no credentials', async () => {
+      const url = await service.generateAuthUrl(
+        SocialProvider.LINKEDIN,
+        userId,
+        workspaceId,
+        'http://localhost/callback',
+      );
+      const state = new URL(url).searchParams.get('state')!;
+      const userExpiresAt = new Date(Date.now() + 7200 * 1000);
+
+      const provider = providerRegistry.get('linkedin');
+      const exchangeSpy = vi
+        .spyOn(provider!, 'exchangeAuthorizationCode')
+        .mockResolvedValue({
+          accessToken: 'exchanged-linkedin-access',
+          refreshToken: 'exchanged-linkedin-refresh',
+          expiresAt: userExpiresAt,
+          scopes: ['openid', 'profile', 'w_member_social'],
+        });
+
+      const profilesSpy = vi.spyOn(provider!, 'getProfiles').mockResolvedValue([
+        {
+          profile: {
+            id: 'li-single-1',
+            name: 'LinkedIn Single User',
+            provider: 'linkedin',
+          },
+        },
+      ]);
+
+      try {
+        await service.handleOAuthCallback(
+          SocialProvider.LINKEDIN,
+          userId,
+          state,
+          'auth-code-456',
+          'http://localhost/callback',
+        );
+
+        expect(mockPrisma.upsertWithConnection).toHaveBeenCalledWith(
+          workspaceId,
+          expect.objectContaining({
+            provider: SocialProvider.LINKEDIN,
+            externalId: 'li-single-1',
+            capabilities: ['ACCOUNT_READ', 'POST_PUBLISH'],
+          }),
+          expect.any(Object),
+        );
+
+        const connCall = mockPrisma.upsertWithConnection.mock.calls[0][2];
+        const storedAccess = decrypt({
+          encrypted: connCall.encryptedAccessToken,
+          iv: connCall.accessTokenIv,
+          authTag: connCall.accessTokenAuthTag,
+          keyVersion: connCall.keyVersion,
+        });
+        const storedRefresh = decrypt({
+          encrypted: connCall.encryptedRefreshToken,
+          iv: connCall.refreshTokenIv,
+          authTag: connCall.refreshTokenAuthTag,
+          keyVersion: connCall.keyVersion,
+        });
+
+        expect(storedAccess).toBe('exchanged-linkedin-access');
+        expect(storedRefresh).toBe('exchanged-linkedin-refresh');
+        expect(connCall.expiresAt).toBe(userExpiresAt);
+        expect(connCall.grantedScopes).toEqual([
+          'openid',
+          'profile',
+          'w_member_social',
+        ]);
+      } finally {
+        exchangeSpy.mockRestore();
+        profilesSpy.mockRestore();
+      }
     });
   });
 });
