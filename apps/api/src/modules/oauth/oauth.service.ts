@@ -381,20 +381,22 @@ export class OAuthService {
     }
 
     const profile = profiles[0].profile;
+    const profileCreds = profiles[0].credentials || credentials;
+    const grantedScopes = profileCreds.scopes || credentials.scopes || [];
 
     // Capabilities
     const capabilities =
       (await provider.getCapabilities?.({
         provider: providerName,
-        grantedScopes: credentials.scopes || [],
+        grantedScopes,
         externalId: profile.id,
       })) || [];
 
     // Encrypt tokens separately
-    const encAccess = encrypt(credentials.accessToken);
+    const encAccess = encrypt(profileCreds.accessToken);
     let encRefresh = null;
-    if (credentials.refreshToken) {
-      encRefresh = encrypt(credentials.refreshToken);
+    if (profileCreds.refreshToken) {
+      encRefresh = encrypt(profileCreds.refreshToken);
     }
 
     // Check social account limit ONLY for new accounts
@@ -427,8 +429,8 @@ export class OAuthService {
           refreshTokenIv: encRefresh ? encRefresh.iv : null,
           refreshTokenAuthTag: encRefresh ? encRefresh.authTag : null,
           keyVersion: encAccess.keyVersion,
-          expiresAt: credentials.expiresAt,
-          grantedScopes: credentials.scopes,
+          expiresAt: profileCreds.expiresAt,
+          grantedScopes,
         },
       );
 
