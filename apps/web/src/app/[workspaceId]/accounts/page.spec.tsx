@@ -5,8 +5,13 @@ import AccountsPage from "./page";
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import { ConnectedAccount } from "../../../lib/query/accounts";
 
+const mockSearchParamGet = vi.fn<(key: string) => string | null>(() => null);
+const mockRouterReplace = vi.fn();
+
 vi.mock("next/navigation", () => ({
   useParams: () => ({ workspaceId: "ws-test-123" }),
+  useSearchParams: () => ({ get: mockSearchParamGet }),
+  useRouter: () => ({ replace: mockRouterReplace }),
 }));
 
 const mockApiGet = vi.fn();
@@ -485,6 +490,44 @@ describe("AccountsPage - Meta (Facebook & Instagram) Connect Buttons", () => {
         "workspaces/ws-test-123/accounts/acc-2/client",
         { clientId: "client-1" },
       );
+    });
+  });
+
+  describe("AccountsPage - Cross-workspace OAuth Conflict Alert", () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+      mockSearchParamGet.mockReturnValue(null);
+      mockApiGet.mockResolvedValue({ accounts: [] });
+    });
+
+    it("renders accessible conflict alert when ?error=account_already_connected and allows dismissal", async () => {
+      mockSearchParamGet.mockImplementation((key: string) =>
+        key === "error" ? "account_already_connected" : null,
+      );
+      const user = userEvent.setup();
+
+      render(<AccountsPage />, { wrapper: createWrapper("OWNER") });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        /already connected to another workspace/i,
+      );
+      expect(alert).toHaveTextContent(/disconnect it there/i);
+
+      const dismissButton = screen.getByRole("button", {
+        name: /dismiss/i,
+      });
+      await user.click(dismissButton);
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(mockRouterReplace).toHaveBeenCalledWith("/ws-test-123/accounts");
+    });
+
+    it("does not render conflict alert when no error query parameter is present", async () => {
+      render(<AccountsPage />, { wrapper: createWrapper("OWNER") });
+
+      await screen.findByText(/no connected accounts/i);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   });
 });

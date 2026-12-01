@@ -1,9 +1,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { OAuthService } from './oauth.service';
-import { ForbiddenException, BadRequestException } from '@nestjs/common';
+import { OAuthService, OAuthWorkspaceConflictException } from './oauth.service';
+import {
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { EntitlementsService } from '../billing/entitlements.service';
 import {
   SocialAccountRepository,
+  SocialAccountWorkspaceConflictError,
   encrypt,
   decrypt,
   generateId,
@@ -685,6 +690,7 @@ describe('OAuthService', () => {
 
       mockPrisma.findByProviderAndExternalId.mockResolvedValue({
         id: 'acc-existing-1',
+        workspaceId,
         provider: SocialProvider.LINKEDIN,
         externalId: 'existing-profile-1',
       }); // Existing account
@@ -781,7 +787,7 @@ describe('OAuthService', () => {
       mockPrisma.findByProviderAndExternalId.mockImplementation(
         async (_provider: any, externalId: string) => {
           if (externalId === 'p1') {
-            return { id: 'existing-p1', externalId: 'p1' };
+            return { id: 'existing-p1', workspaceId, externalId: 'p1' };
           }
           return null;
         },
@@ -1062,6 +1068,289 @@ describe('OAuthService', () => {
         exchangeSpy.mockRestore();
         profilesSpy.mockRestore();
       }
+    });
+  });
+
+  describe('cross-workspace collision rejection (Option 1)', () => {
+    const userId = 'b0e4c6c0-6f0a-47b8-80e9-74f4b4c730e2';
+    const workspaceA = '11111111-1111-4111-8111-111111111111';
+    const workspaceB = '22222222-2222-4222-8222-222222222222';
+
+    it.each([
+      {
+        providerEnum: SocialProvider.FACEBOOK,
+        registryKey: 'facebook',
+        profileProvider: 'FACEBOOK',
+      },
+      {
+        providerEnum: SocialProvider.INSTAGRAM,
+        registryKey: 'instagram',
+        profileProvider: 'INSTAGRAM',
+      },
+      {
+        providerEnum: SocialProvider.LINKEDIN,
+        registryKey: 'linkedin',
+        profileProvider: 'linkedin',
+      },
+      {
+        providerEnum: SocialProvider.YOUTUBE,
+        registryKey: 'youtube',
+        profileProvider: 'youtube',
+      },
+    ])(
+      'rejects single-profile callback for $providerEnum when account belongs to another workspace without calling limit check, upsert, sync, or revokeToken',
+      async ({ providerEnum, registryKey, profileProvider }) => {
+        const prevMetaId = process.env.META_CLIENT_ID;
+        const prevMetaSecret = process.env.META_CLIENT_SECRET;
+        process.env.META_CLIENT_ID = 'test-meta-client';
+        process.env.META_CLIENT_SECRET = 'test-meta-secret';
+
+        const provider = providerRegistry.get(registryKey)!;
+        const exchangeSpy = vi
+          .spyOn(provider, 'exchangeAuthorizationCode')
+          .mockResolvedValue({
+            accessToken: 'incoming-ws-b-token',
+            scopes: ['pages_manage_posts'],
+          });
+        const profilesSpy = vi
+          .spyOn(provider, 'getProfiles')
+          .mockResolvedValue([
+            {
+              profile: {
+                id: 'shared-ext-123',
+                name: 'Shared Page',
+                provider: profileProvider,
+              },
+              credentials: { accessToken: 'incoming-ws-b-page-token' },
+            },
+          ]);
+        const revokeSpy =
+          typeof (provider as any).revokeToken === 'function'
+            ? vi
+                .spyOn(provider as any, 'revokeToken')
+                .mockResolvedValue(undefined)
+            : undefined;
+
+        try {
+          const url = await service.generateAuthUrl(
+            providerEnum,
+            userId,
+            workspaceB,
+            'http://localhost/callback',
+          );
+          const state = new URL(url).searchParams.get('state')!;
+
+          mockPrisma.findByProviderAndExternalId.mockResolvedValue({
+            id: 'acc-ws-a',
+            workspaceId: workspaceA,
+            provider: providerEnum,
+            externalId: 'shared-ext-123',
+          });
+
+          const err = await service
+            .handleOAuthCallback(
+              providerEnum,
+              userId,
+              state,
+              'auth-code-ws-b',
+              'http://localhost/callback',
+            )
+            .catch((e) => e);
+
+          expect(err).toBeInstanceOf(OAuthWorkspaceConflictException);
+          expect(err).toBeInstanceOf(ConflictException);
+          expect(err.workspaceId).toBe(workspaceB);
+          expect(err.message).toMatch(
+            /already connected to another workspace/i,
+          );
+          expect(
+            mockEntitlementsService.assertSocialAccountLimit,
+          ).not.toHaveBeenCalled();
+          expect(mockPrisma.upsertWithConnection).not.toHaveBeenCalled();
+          expect(mockSyncQueue.add).not.toHaveBeenCalled();
+          if (revokeSpy) {
+            expect(revokeSpy).not.toHaveBeenCalled();
+          }
+        } finally {
+          exchangeSpy.mockRestore();
+          profilesSpy.mockRestore();
+          revokeSpy?.mockRestore();
+          if (prevMetaId === undefined) delete process.env.META_CLIENT_ID;
+          else process.env.META_CLIENT_ID = prevMetaId;
+          if (prevMetaSecret === undefined)
+            delete process.env.META_CLIENT_SECRET;
+          else process.env.META_CLIENT_SECRET = prevMetaSecret;
+        }
+      },
+    );
+
+    it('maps SocialAccountWorkspaceConflictError race in handleOAuthCallback to OAuthWorkspaceConflictException without enqueueing sync', async () => {
+      const prevMetaId = process.env.META_CLIENT_ID;
+      const prevMetaSecret = process.env.META_CLIENT_SECRET;
+      process.env.META_CLIENT_ID = 'test-meta-client';
+      process.env.META_CLIENT_SECRET = 'test-meta-secret';
+
+      const provider = providerRegistry.get('facebook')!;
+      const exchangeSpy = vi
+        .spyOn(provider, 'exchangeAuthorizationCode')
+        .mockResolvedValue({ accessToken: 'user-tok-race' });
+      const profilesSpy = vi.spyOn(provider, 'getProfiles').mockResolvedValue([
+        {
+          profile: {
+            id: 'race-ext-1',
+            name: 'Race Page',
+            provider: 'FACEBOOK',
+          },
+          credentials: { accessToken: 'page-tok-race' },
+        },
+      ]);
+
+      try {
+        const url = await service.generateAuthUrl(
+          SocialProvider.FACEBOOK,
+          userId,
+          workspaceB,
+          'http://localhost/callback',
+        );
+        const state = new URL(url).searchParams.get('state')!;
+
+        mockPrisma.findByProviderAndExternalId.mockResolvedValue(null);
+        mockPrisma.upsertWithConnection.mockRejectedValue(
+          new SocialAccountWorkspaceConflictError(
+            SocialProvider.FACEBOOK,
+            'race-ext-1',
+          ),
+        );
+
+        await expect(
+          service.handleOAuthCallback(
+            SocialProvider.FACEBOOK,
+            userId,
+            state,
+            'code-race',
+            'http://localhost/callback',
+          ),
+        ).rejects.toThrow(OAuthWorkspaceConflictException);
+
+        expect(mockSyncQueue.add).not.toHaveBeenCalled();
+      } finally {
+        exchangeSpy.mockRestore();
+        profilesSpy.mockRestore();
+        if (prevMetaId === undefined) delete process.env.META_CLIENT_ID;
+        else process.env.META_CLIENT_ID = prevMetaId;
+        if (prevMetaSecret === undefined) delete process.env.META_CLIENT_SECRET;
+        else process.env.META_CLIENT_SECRET = prevMetaSecret;
+      }
+    });
+
+    it('rejects processDiscoverySelection with 409 ConflictException and preserves Redis session when any selected profile belongs to another workspace', async () => {
+      const discoveryId = 'disc-collision-1';
+      const session = {
+        discoveryId,
+        workspaceId: workspaceB,
+        userId,
+        provider: SocialProvider.FACEBOOK,
+        sharedCredentials: {
+          accessToken: 'shared-user-tok',
+          scopes: ['pages_manage_posts'],
+        },
+        profiles: [
+          {
+            profile: {
+              id: 'page-owned-by-a',
+              name: 'Page A',
+              provider: 'FACEBOOK',
+            },
+            credentials: { accessToken: 'page-tok-a-attempt' },
+          },
+          {
+            profile: {
+              id: 'page-new-for-b',
+              name: 'Page B',
+              provider: 'FACEBOOK',
+            },
+            credentials: { accessToken: 'page-tok-b-new' },
+          },
+        ],
+        createdAt: Date.now(),
+      };
+
+      await service.storeDiscovery(session);
+
+      mockPrisma.findByProviderAndExternalId.mockImplementation(
+        async (_provider: any, externalId: string) => {
+          if (externalId === 'page-owned-by-a') {
+            return {
+              id: 'acc-a',
+              workspaceId: workspaceA,
+              externalId: 'page-owned-by-a',
+            };
+          }
+          return null;
+        },
+      );
+
+      await expect(
+        service.processDiscoverySelection(discoveryId, workspaceB, userId, [
+          'page-owned-by-a',
+          'page-new-for-b',
+        ]),
+      ).rejects.toThrow(ConflictException);
+
+      expect(
+        mockEntitlementsService.assertSocialAccountLimit,
+      ).not.toHaveBeenCalled();
+      expect(mockPrisma.upsertManyWithConnection).not.toHaveBeenCalled();
+      expect(mockSyncQueue.add).not.toHaveBeenCalled();
+
+      // Discovery session restored in Redis so workspace B can uncheck page-owned-by-a and retry
+      const restored = await service.readDiscovery(discoveryId);
+      expect(restored?.discoveryId).toBe(discoveryId);
+      expect(restored?.profiles).toHaveLength(2);
+    });
+
+    it('maps SocialAccountWorkspaceConflictError race in processDiscoverySelection to 409 ConflictException and preserves Redis session', async () => {
+      const discoveryId = 'disc-collision-race';
+      const session = {
+        discoveryId,
+        workspaceId: workspaceB,
+        userId,
+        provider: SocialProvider.FACEBOOK,
+        sharedCredentials: {
+          accessToken: 'shared-user-tok',
+          scopes: ['pages_manage_posts'],
+        },
+        profiles: [
+          {
+            profile: {
+              id: 'page-race-a',
+              name: 'Page Race',
+              provider: 'FACEBOOK',
+            },
+            credentials: { accessToken: 'page-tok-race' },
+          },
+        ],
+        createdAt: Date.now(),
+      };
+
+      await service.storeDiscovery(session);
+      mockPrisma.findByProviderAndExternalId.mockResolvedValue(null);
+      mockPrisma.upsertManyWithConnection.mockRejectedValue(
+        new SocialAccountWorkspaceConflictError(
+          SocialProvider.FACEBOOK,
+          'page-race-a',
+        ),
+      );
+
+      await expect(
+        service.processDiscoverySelection(discoveryId, workspaceB, userId, [
+          'page-race-a',
+        ]),
+      ).rejects.toThrow(ConflictException);
+
+      expect(mockSyncQueue.add).not.toHaveBeenCalled();
+      const restored = await service.readDiscovery(discoveryId);
+      expect(restored?.discoveryId).toBe(discoveryId);
     });
   });
 });

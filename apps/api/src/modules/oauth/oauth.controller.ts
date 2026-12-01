@@ -16,7 +16,7 @@ import {
 } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { ParseSocialProviderPipe } from './pipes/parse-social-provider.pipe';
-import { OAuthService } from './oauth.service';
+import { OAuthService, OAuthWorkspaceConflictException } from './oauth.service';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import { WorkspaceGuard } from '../auth/guards/workspace.guard';
 import { PermissionGuard } from '../auth/guards/permission.guard';
@@ -191,6 +191,8 @@ export class OAuthController {
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
       return res.redirect(`${frontendUrl}/${workspaceId}/accounts`);
     } catch (err: any) {
+      const isWorkspaceConflict =
+        err instanceof OAuthWorkspaceConflictException;
       this.logger.error(
         {
           event: 'oauth.connection_failed',
@@ -204,6 +206,7 @@ export class OAuthController {
       );
       this.auditService.logActionBestEffort({
         action: AuditAction.OAUTH_CONNECTION_FAILED,
+        ...(isWorkspaceConflict ? { workspaceId: err.workspaceId } : {}),
         actorId: userId,
         targetType: 'SocialProvider',
         targetId: provider,
@@ -212,11 +215,18 @@ export class OAuthController {
         userAgent: req.headers?.['user-agent'],
         metadata: {
           provider,
-          reason: 'OAUTH_CALLBACK_FAILED',
+          reason: isWorkspaceConflict
+            ? 'ACCOUNT_ALREADY_CONNECTED'
+            : 'OAUTH_CALLBACK_FAILED',
           errorMessage: err?.message,
         },
       });
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+      if (isWorkspaceConflict) {
+        return res.redirect(
+          `${frontendUrl}/${err.workspaceId}/accounts?error=account_already_connected`,
+        );
+      }
       return res.redirect(`${frontendUrl}/dashboard?error=oauth_failed`);
     }
   }

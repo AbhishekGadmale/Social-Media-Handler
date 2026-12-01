@@ -3,8 +3,43 @@ import { generateId } from '../id';
 import { AuditAction } from './AuditLogRepository';
 import { PrismaClient, SocialAccount, SocialProvider, SocialAccountStatus, Prisma } from '@prisma/client';
 
+export class SocialAccountWorkspaceConflictError extends Error {
+  constructor(
+    public readonly provider: SocialProvider,
+    public readonly externalId: string,
+  ) {
+    super('Social account is already connected to another workspace');
+    this.name = 'SocialAccountWorkspaceConflictError';
+  }
+}
+
 export class SocialAccountRepository {
   constructor(private readonly prisma: PrismaClient) {}
+
+  private isUniqueConstraintError(err: unknown): boolean {
+    return (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === 'P2002'
+    );
+  }
+
+  private async assertNoCrossWorkspaceConflictAfterRace(
+    workspaceId: string,
+    items: Array<{ provider: SocialProvider; externalId: string }>,
+  ): Promise<void> {
+    for (const item of items) {
+      const winner = await this.findByProviderAndExternalId(
+        item.provider,
+        item.externalId,
+      );
+      if (winner && winner.workspaceId !== workspaceId) {
+        throw new SocialAccountWorkspaceConflictError(
+          item.provider,
+          item.externalId,
+        );
+      }
+    }
+  }
 
   async upsertWithConnection(
     workspaceId: string,
@@ -40,30 +75,52 @@ export class SocialAccountRepository {
         },
       });
 
-      const isNew = !existing;
+      if (existing && existing.workspaceId !== workspaceId) {
+        throw new SocialAccountWorkspaceConflictError(
+          accountData.provider,
+          accountData.externalId,
+        );
+      }
 
-      const account = await client.socialAccount.upsert({
-        where: {
-          provider_externalId: {
+      const isNew = !existing;
+      let account: SocialAccount;
+
+      if (existing) {
+        const updated = await client.socialAccount.updateMany({
+          where: {
+            id: existing.id,
+            workspaceId,
+          },
+          data: {
+            name: accountData.name,
+            capabilities: accountData.capabilities,
+            status: accountData.status,
+          },
+        });
+
+        if (updated.count === 0) {
+          throw new SocialAccountWorkspaceConflictError(
+            accountData.provider,
+            accountData.externalId,
+          );
+        }
+
+        account = await client.socialAccount.findUniqueOrThrow({
+          where: { id: existing.id },
+        });
+      } else {
+        account = await client.socialAccount.create({
+          data: {
+            id: accountData.id,
+            workspaceId,
             provider: accountData.provider,
             externalId: accountData.externalId,
+            name: accountData.name,
+            capabilities: accountData.capabilities,
+            status: accountData.status,
           },
-        },
-        create: {
-          id: accountData.id,
-          workspaceId,
-          provider: accountData.provider,
-          externalId: accountData.externalId,
-          name: accountData.name,
-          capabilities: accountData.capabilities,
-          status: accountData.status,
-        },
-        update: {
-          name: accountData.name,
-          capabilities: accountData.capabilities,
-          status: accountData.status,
-        },
-      });
+        });
+      }
 
         const existingConnection = await client.socialConnection.findUnique({
           where: { socialAccountId: account.id }
@@ -110,7 +167,24 @@ export class SocialAccountRepository {
       return { account, isNew };
     };
 
-    return tx ? execute(tx) : this.prisma.$transaction(execute);
+    if (tx) {
+      return execute(tx);
+    }
+
+    try {
+      return await this.prisma.$transaction(execute);
+    } catch (err) {
+      if (this.isUniqueConstraintError(err)) {
+        await this.assertNoCrossWorkspaceConflictAfterRace(workspaceId, [
+          {
+            provider: accountData.provider,
+            externalId: accountData.externalId,
+          },
+        ]);
+        return this.prisma.$transaction(execute);
+      }
+      throw err;
+    }
   }
 
   async upsertManyWithConnection(
@@ -138,19 +212,36 @@ export class SocialAccountRepository {
       };
     }>
   ): Promise<Array<{ account: SocialAccount; isNew: boolean }>> {
-    return this.prisma.$transaction(async (tx) => {
-      const results: Array<{ account: SocialAccount; isNew: boolean }> = [];
-      for (const item of accounts) {
-        const result = await this.upsertWithConnection(
+    const runBatch = () =>
+      this.prisma.$transaction(async (tx) => {
+        const results: Array<{ account: SocialAccount; isNew: boolean }> = [];
+        for (const item of accounts) {
+          const result = await this.upsertWithConnection(
+            workspaceId,
+            item.accountData,
+            item.connectionData,
+            tx
+          );
+          results.push(result);
+        }
+        return results;
+      });
+
+    try {
+      return await runBatch();
+    } catch (err) {
+      if (this.isUniqueConstraintError(err)) {
+        await this.assertNoCrossWorkspaceConflictAfterRace(
           workspaceId,
-          item.accountData,
-          item.connectionData,
-          tx
+          accounts.map((a) => ({
+            provider: a.accountData.provider,
+            externalId: a.accountData.externalId,
+          })),
         );
-        results.push(result);
+        return runBatch();
       }
-      return results;
-    });
+      throw err;
+    }
   }
 
   async findByProviderAndExternalId(
