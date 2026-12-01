@@ -6755,3 +6755,30 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - `apps/worker/src/publishing/publishing.worker.spec.ts`: **+1 publish regression test** (**12/12 suites, 142/142 tests PASS** across `@agency-os/worker`, including `src/sync/sync.processor.spec.ts`).
   - `apps/web/src/app/[workspaceId]/accounts/page.spec.tsx` (**+2**) & `discovery-client.spec.tsx` (**+1**): `@agency-os/web` full suite **32/32 test files, 357/357 tests PASS**; `eslint` **0 errors** (10 pre-existing warnings); Next.js `16.3.1` production build **PASS** (`15/15` static/dynamic routes).
   - `tsc --noEmit` (`@agency-os/database`, `@agency-os/api`, `@agency-os/worker`), `nest build`, `eslint` (`@agency-os/database`, `@agency-os/api`, `@agency-os/worker`, `@agency-os/web`): **0 errors**.
+
+---
+
+## 96. EMAIL_FROM Compose Pass-Through Completion & ALLOW_INSECURE_HTTP_AUTH Cleanup (2026-12-01)
+
+- **Status**: Implemented on branch `fix/email-from-followup` (base `main` confirmed at `06f7d6521ca0a3297faf7909f8e081d9e3a8ae98`, follow-up config commit `d073fc2e011cdebbc7ebf9b2d7d999f159b4de87`). Pending push, PR creation, 6/6 CI verification, and independent review.
+- **PR head at approval**: `pending independent review` *(PR not yet opened/approved; never label an unapproved or pre-docs SHA as "final head", "current head", or "latest head")*.
+- **Context**:
+  - Direct push commit `06f7d6521ca0a3297faf7909f8e081d9e3a8ae98` (`fix(compose): pass EMAIL_FROM to api and worker`) landed directly on `main` (bypassing PR review). It added `EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}` to both `api` and `worker` in `docker-compose.yml` (preserved verbatim without moving or modifying those two lines), but omitted `docker-compose.staging.yml` and `.env.example` and inadvertently committed `ALLOW_INSECURE_HTTP_AUTH: 'true'` in `docker-compose.yml` under `api.environment`.
+  - This PR completes the `EMAIL_FROM` pass-through across `docker-compose.staging.yml` and `.env.example` and removes the local-dev `ALLOW_INSECURE_HTTP_AUTH: 'true'` line from `docker-compose.yml` without modifying application fallback defaults (`ResendEmailDeliveryService`), DNS/SPF/DKIM records, or Zoho mail configuration.
+- **Exact Files Changed**:
+  - `docker-compose.yml` (commit `d073fc2e011cdebbc7ebf9b2d7d999f159b4de87`): removed `ALLOW_INSECURE_HTTP_AUTH: 'true'` from `services.api.environment` (1 deletion); kept both `EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}` lines in `api` (line 91) and `worker` (line 130) intact.
+  - `docker-compose.staging.yml` (commit `d073fc2e011cdebbc7ebf9b2d7d999f159b4de87`): added `EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}` immediately after `RESEND_API_KEY: ${RESEND_API_KEY}` under `services.api.environment` (line 95) and `services.worker.environment` (line 137). Pre-existing `ALLOW_INSECURE_HTTP_AUTH: ${ALLOW_INSECURE_HTTP_AUTH:-false}` at line 87 was preserved because `apps/api/src/config/staging-deployment.spec.ts` lines 307–309 assert its presence.
+  - `.env.example` (commit `d073fc2e011cdebbc7ebf9b2d7d999f159b4de87`): added `# Sender address for outgoing emails; must be an address on a Resend-verified domain.` (line 93) and `EMAIL_FROM=Agency OS <hello@gadmaletechnologies.com>` (line 94) immediately after `# RESEND_API_KEY="re_123456789_abcdef"`.
+  - `IMPLEMENTATION_STATUS.md` (docs commit adding §96): recorded direct-push context, exact files changed, and verification commands/outputs.
+- **Verification Commands & Outputs (observed on `fix/email-from-followup` at `d073fc2e011cdebbc7ebf9b2d7d999f159b4de87` / pre-commit verified working tree)**:
+  - `docker compose --env-file .env.example config | Select-String -Pattern "EMAIL_FROM|RESEND_API_KEY|ALLOW_INSECURE_HTTP_AUTH|^\s*(api|worker):" -Context 1,1`: exited `0`; resolved `EMAIL_FROM: Agency OS <hello@gadmaletechnologies.com>` under both `services.api.environment` and `services.worker.environment`, with zero `ALLOW_INSECURE_HTTP_AUTH` entries in any service.
+  - `docker compose --env-file .env.example -f docker-compose.staging.yml config | Select-String -Pattern "EMAIL_FROM|RESEND_API_KEY|ALLOW_INSECURE_HTTP_AUTH|^\s*(api|worker):" -Context 1,1` (with `API_PUBLIC_URL=http://localhost:8080` and `OBJECT_STORAGE_PUBLIC_ENDPOINT=http://127.0.0.1:9000`): exited `0`; resolved `EMAIL_FROM: Agency OS <hello@gadmaletechnologies.com>` under both `services.api.environment` and `services.worker.environment` (plus pre-existing `ALLOW_INSECURE_HTTP_AUTH: "false"` under `api`).
+  - `grep -rn EMAIL_FROM docker-compose.yml docker-compose.staging.yml .env.example`: exited `0`:
+    - `docker-compose.yml:91:      EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}`
+    - `docker-compose.yml:130:      EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}`
+    - `docker-compose.staging.yml:95:      EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}`
+    - `docker-compose.staging.yml:137:      EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}`
+    - `.env.example:94:EMAIL_FROM=Agency OS <hello@gadmaletechnologies.com>`
+  - `grep -rn ALLOW_INSECURE_HTTP_AUTH docker-compose.yml docker-compose.staging.yml`: exited `0`, returning only pre-existing `docker-compose.staging.yml:87:      ALLOW_INSECURE_HTTP_AUTH: ${ALLOW_INSECURE_HTTP_AUTH:-false}` and zero matches in `docker-compose.yml`.
+  - `pnpm --filter @agency-os/api test -- src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 24/24 tests PASS** (including `configures production NODE_ENV, TRUST_PROXY, and ALLOW_INSECURE_HTTP_AUTH override (H2)`).
+- **Release Gate**: Do NOT merge without independent review and 6/6 green CI on the PR head. Live deployment remains **STRICT NO-GO**.
