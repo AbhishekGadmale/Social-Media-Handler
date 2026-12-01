@@ -20,6 +20,24 @@ vi.mock('../../../../lib/api/client', () => ({
     get: (...args: unknown[]) => mockApiGet(...args),
     post: (...args: unknown[]) => mockApiPost(...args),
   },
+  ApiError: class ApiError extends Error {
+    constructor(
+      public status: number,
+      public data: unknown,
+      message?: string,
+    ) {
+      super(
+        message ||
+          (typeof data === 'object' &&
+          data !== null &&
+          'message' in data &&
+          typeof (data as { message?: unknown }).message === 'string'
+            ? (data as { message: string }).message
+            : 'API Error'),
+      );
+      this.name = 'ApiError';
+    }
+  },
 }));
 
 const createWrapper = () => {
@@ -202,6 +220,48 @@ describe('DiscoveryClientPage', () => {
 
     expect(mockApiPost).not.toHaveBeenCalled();
     expect(mockPush).toHaveBeenCalledWith('/ws-1/accounts');
+  });
+
+  it('16. 409 Conflict renders clear cross-workspace conflict alert instead of "session expired" and preserves selection UI for retry', async () => {
+    const user = userEvent.setup();
+    const { ApiError } = await import('../../../../lib/api/client');
+    mockGet.mockReturnValue('disc-1');
+    mockApiGet.mockResolvedValue({
+      id: 'disc-1',
+      provider: 'FACEBOOK',
+      profiles: [
+        { id: 'page-owned-by-a', name: 'Page Already Connected' },
+        { id: 'page-free', name: 'Page Available' },
+      ],
+    });
+    mockApiPost.mockRejectedValueOnce(
+      new ApiError(409, {
+        message:
+          'One or more selected social accounts are already connected to another workspace.',
+      }),
+    );
+
+    render(<DiscoveryClientPage workspaceId={workspaceId} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Page Already Connected')).toBeInTheDocument();
+    });
+
+    const connectBtn = screen.getByRole('button', {
+      name: /connect accounts/i,
+    });
+    await user.click(connectBtn);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/already connected to another workspace/i);
+    expect(alert).not.toHaveTextContent(/session may have expired/i);
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Checkboxes remain rendered so user can uncheck the conflicting page and retry
+    const checkboxes = screen.getAllByRole('checkbox');
+    expect(checkboxes).toHaveLength(2);
   });
 });
 

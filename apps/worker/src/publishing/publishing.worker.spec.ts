@@ -4,8 +4,12 @@ import {
   PrismaClient,
   PostStatus,
   SocialAccountStatus,
+  SocialAccountRepository,
+  SocialAccountWorkspaceConflictError,
+  SocialProvider,
   generateId,
 } from '@agency-os/database';
+import { encrypt } from '@agency-os/database/src/crypto/encryption';
 import { PublishingProcessor } from './publishing.processor';
 import { PublishingDispatcher } from './publishing.dispatcher';
 import { ExecutionValidator } from './execution.validator';
@@ -1218,6 +1222,158 @@ describe('Publishing Worker (e2e)', () => {
       );
 
       credSpy.mockRestore();
+    });
+
+    it('publish regression: Workspace A publishes with its original encrypted token via real TokenService + MetaProvider after a cross-workspace upsert conflict', async () => {
+      const wsA = generateId();
+      const wsB = generateId();
+      const orgId = generateId();
+      await prisma.organization.create({
+        data: { id: orgId, name: 'Pub Reg Org' },
+      });
+      await prisma.workspace.createMany({
+        data: [
+          { id: wsA, organizationId: orgId, name: 'Pub Reg WS A' },
+          { id: wsB, organizationId: orgId, name: 'Pub Reg WS B' },
+        ],
+      });
+
+      const repo = new SocialAccountRepository(prisma);
+      const tokenA = 'WORKER_ORIGINAL_TOKEN_A';
+      const tokenB = 'WORKER_CONFLICTING_TOKEN_B';
+      const encA = encrypt(tokenA);
+      const encB = encrypt(tokenB);
+      const externalPageId = `fb-worker-page-${generateId()}`;
+
+      const { account } = await repo.upsertWithConnection(
+        wsA,
+        {
+          id: generateId(),
+          provider: SocialProvider.FACEBOOK,
+          externalId: externalPageId,
+          name: 'Worker Test Page',
+          capabilities: ['POST_PUBLISH', 'ACCOUNT_READ'],
+          status: SocialAccountStatus.ACTIVE,
+        },
+        {
+          id: generateId(),
+          encryptedAccessToken: encA.encrypted,
+          accessTokenIv: encA.iv,
+          accessTokenAuthTag: encA.authTag,
+          keyVersion: encA.keyVersion,
+        },
+      );
+
+      // Workspace B attempts to upsert the same (FACEBOOK, externalPageId) -> rejected
+      await expect(
+        repo.upsertWithConnection(
+          wsB,
+          {
+            id: generateId(),
+            provider: SocialProvider.FACEBOOK,
+            externalId: externalPageId,
+            name: 'Hijacked Page Name',
+            capabilities: ['POST_PUBLISH', 'ACCOUNT_READ'],
+            status: SocialAccountStatus.ACTIVE,
+          },
+          {
+            id: generateId(),
+            encryptedAccessToken: encB.encrypted,
+            accessTokenIv: encB.iv,
+            accessTokenAuthTag: encB.authTag,
+            keyVersion: encB.keyVersion,
+          },
+        ),
+      ).rejects.toThrow(SocialAccountWorkspaceConflictError);
+
+      const user = await prisma.user.create({
+        data: {
+          id: generateId(),
+          email: `worker-test-${generateId()}@test.com`,
+          hashedPassword: 'hash',
+        },
+      });
+      const postId = generateId();
+      await prisma.post.create({
+        data: {
+          id: postId,
+          workspaceId: wsA,
+          authorId: user.id,
+          content: 'Worker regression publish after collision',
+          status: PostStatus.QUEUED,
+        },
+      });
+      const variantId = generateId();
+      await prisma.postPlatformVariant.create({
+        data: {
+          id: variantId,
+          postId,
+          workspaceId: wsA,
+          socialAccountId: account.id,
+          status: PostStatus.QUEUED,
+          dispatchVersion: 1,
+          queuedAt: new Date(),
+        },
+      });
+
+      // Use real TokenService decryption instead of any suite-level mock
+      const realTokenService = new TokenService(prisma, {
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+        setContext: jest.fn(),
+      } as any);
+      const getCredSpy = jest
+        .spyOn(tokenService, 'getExecutionCredentials')
+        .mockImplementationOnce(
+          (...args: Parameters<TokenService['getExecutionCredentials']>) =>
+            realTokenService.getExecutionCredentials(...args),
+        );
+
+      const publishedBodies: string[] = [];
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockImplementation((input: any, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes(`/${externalPageId}/feed`)) {
+            publishedBodies.push(
+              typeof init?.body === 'string' ? init.body : '',
+            );
+            return Promise.resolve(
+              new Response(JSON.stringify({ id: 'fb_worker_pub_1' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          }
+          return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+        });
+
+      try {
+        await processor.process({
+          id: 'job-collision-regression',
+          data: {
+            workspaceId: wsA,
+            publicationId: variantId,
+            dispatchVersion: 1,
+          },
+        } as any);
+
+        const variant = await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+        expect(variant.status).toBe(PostStatus.PUBLISHED);
+        expect(variant.externalPostId).toBe('fb_worker_pub_1');
+        expect(publishedBodies).toHaveLength(1);
+        expect(publishedBodies[0]).toContain(
+          `access_token=${encodeURIComponent(tokenA)}`,
+        );
+        expect(publishedBodies[0]).not.toContain(encodeURIComponent(tokenB));
+      } finally {
+        fetchSpy.mockRestore();
+        getCredSpy.mockRestore();
+      }
     });
   });
 });

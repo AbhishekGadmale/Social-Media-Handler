@@ -1,8 +1,8 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { accountQueries } from "../../../lib/query/accounts";
 import { authQueries } from "../../../lib/query/auth";
 import { clientQueries, clientMutations } from "../../../lib/query/clients";
@@ -11,6 +11,54 @@ import { AccountCard } from "../../../components/account-card";
 import { ApiError, api } from "../../../lib/api/client";
 import { AlertCircle, RefreshCw, Link as LinkIcon, Plus } from "lucide-react";
 import { Button } from "../../../components/ui/button";
+
+function AccountsConflictBanner({ workspaceId }: { workspaceId: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlError = searchParams?.get("error");
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+
+  if (
+    urlError !== "account_already_connected" ||
+    dismissedError === "account_already_connected"
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      role="alert"
+      className="mb-6 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800"
+    >
+      <div className="flex items-start gap-3">
+        <AlertCircle
+          className="mt-0.5 h-5 w-5 shrink-0 text-red-600"
+          aria-hidden="true"
+        />
+        <div>
+          <p className="font-semibold text-red-900">
+            Account already connected
+          </p>
+          <p className="mt-1 text-red-700">
+            This social account is already connected to another workspace.
+            Disconnect it there first, or choose a different account.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          setDismissedError("account_already_connected");
+          router.replace(`/${workspaceId}/accounts`);
+        }}
+        className="shrink-0 rounded-md px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+        aria-label="Dismiss alert"
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
 
 export default function AccountsPage() {
   const params = useParams();
@@ -274,6 +322,10 @@ export default function AccountsPage() {
           </div>
         )}
       </div>
+
+      <Suspense fallback={null}>
+        <AccountsConflictBanner workspaceId={workspaceId} />
+      </Suspense>
 
       {isLoading ? (
         <div className="space-y-4" role="status" aria-label="Loading accounts">

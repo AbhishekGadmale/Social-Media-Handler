@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { OAuthController } from './oauth.controller';
-import { OAuthService } from './oauth.service';
+import { OAuthService, OAuthWorkspaceConflictException } from './oauth.service';
 import {
   ExecutionContext,
   ForbiddenException,
@@ -430,6 +430,40 @@ describe('OAuthController', () => {
             provider: 'YOUTUBE',
             reason: 'OAUTH_CALLBACK_FAILED',
           }),
+        }),
+      );
+    });
+
+    it('redirects to workspace accounts page with account_already_connected and emits OAUTH_CONNECTION_FAILED (not OAUTH_RECONNECTED) on workspace conflict', async () => {
+      const workspaceB = '22222222-2222-4222-8222-222222222222';
+      mockOAuthService.handleOAuthCallback.mockRejectedValue(
+        new OAuthWorkspaceConflictException(workspaceB),
+      );
+
+      await controller.callbackProvider(
+        SocialProvider.FACEBOOK,
+        { code: 'auth-code', state: 'valid-state' },
+        mockReq as Request,
+        mockRes as Response,
+      );
+
+      expect(mockRes.redirect).toHaveBeenCalledWith(
+        `http://localhost:3000/${workspaceB}/accounts?error=account_already_connected`,
+      );
+      expect(mockAuditService.logActionBestEffort).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'OAUTH_CONNECTION_FAILED',
+          workspaceId: workspaceB,
+          actorId: 'user-123',
+          metadata: expect.objectContaining({
+            provider: SocialProvider.FACEBOOK,
+            reason: 'ACCOUNT_ALREADY_CONNECTED',
+          }),
+        }),
+      );
+      expect(mockAuditService.logActionBestEffort).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'OAUTH_RECONNECTED',
         }),
       );
     });

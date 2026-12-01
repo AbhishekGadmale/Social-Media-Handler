@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState, useEffect } from 'react';
 import { oauthQueries, selectOAuthDiscoveryProfiles } from '../../../../lib/query/oauth';
+import { ApiError } from '../../../../lib/api/client';
 import { Button } from '../../../../components/ui/button';
 
 export default function DiscoveryClientPage({ workspaceId }: { workspaceId: string }) {
@@ -177,8 +178,29 @@ export default function DiscoveryClientPage({ workspaceId }: { workspaceId: stri
       </form>
 
       {selectMutation.isError && (
-        <div className="mt-4 p-4 text-sm text-red-700 bg-red-50 rounded-lg border border-red-200" role="alert">
-          Failed to connect selected accounts. The session may have expired or been consumed.
+        <div
+          className="mt-4 p-4 text-sm text-red-800 bg-red-50 rounded-lg border border-red-200"
+          role="alert"
+        >
+          {(
+            selectMutation.error instanceof ApiError
+              ? selectMutation.error.status === 409
+              : (selectMutation.error as { status?: number } | null)?.status ===
+                409
+          ) ? (
+            <>
+              <p className="font-semibold text-red-900">
+                Account already connected to another workspace
+              </p>
+              <p className="mt-1 text-red-700">
+                One or more selected accounts are already connected to another
+                workspace. Uncheck the conflicting account to connect the
+                remaining ones, or disconnect it from the other workspace first.
+              </p>
+            </>
+          ) : (
+            'Failed to connect selected accounts. The session may have expired or been consumed.'
+          )}
         </div>
       )}
     </div>

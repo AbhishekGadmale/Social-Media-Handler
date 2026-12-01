@@ -3,6 +3,7 @@ import {
   Inject,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   InternalServerErrorException,
   Optional,
@@ -12,6 +13,7 @@ import { SyncJobData } from '@agency-os/shared';
 import Redis from 'ioredis';
 import {
   SocialAccountRepository,
+  SocialAccountWorkspaceConflictError,
   encrypt,
   decrypt,
   generateId,
@@ -29,6 +31,16 @@ import { OAuthCallbackResult, DiscoverySession } from './oauth-discovery.types';
 import { EntitlementsService } from '../billing/entitlements.service';
 import { AuditService } from '../core/audit.service';
 
+export class OAuthWorkspaceConflictException extends ConflictException {
+  constructor(
+    public readonly workspaceId: string,
+    message = 'This social account is already connected to another workspace.',
+  ) {
+    super(message);
+    this.name = 'OAuthWorkspaceConflictException';
+  }
+}
+
 @Injectable()
 export class OAuthService {
   constructor(
@@ -41,6 +53,21 @@ export class OAuthService {
     @Optional() private readonly auditLogRepo?: AuditLogRepository,
     @Optional() private readonly auditService?: AuditService,
   ) {}
+
+  private async runWithWorkspaceConflictMapping<T>(
+    workspaceId: string,
+    operation: Promise<T>,
+    message?: string,
+  ): Promise<T> {
+    try {
+      return await operation;
+    } catch (err) {
+      if (err instanceof SocialAccountWorkspaceConflictError) {
+        throw new OAuthWorkspaceConflictException(workspaceId, message);
+      }
+      throw err;
+    }
+  }
 
   private validateProvider(providerName: string): SocialProvider {
     const normalized = providerName.toUpperCase();
@@ -248,7 +275,14 @@ export class OAuthService {
             profileProvider,
             p.id,
           );
-        if (!existing) {
+        if (existing) {
+          if (existing.workspaceId !== workspaceId) {
+            throw new OAuthWorkspaceConflictException(
+              workspaceId,
+              'One or more selected social accounts are already connected to another workspace.',
+            );
+          }
+        } else {
           newCount++;
         }
       }
@@ -260,9 +294,13 @@ export class OAuthService {
         );
       }
 
-      const results = await this.socialAccountRepo.upsertManyWithConnection(
+      const results = await this.runWithWorkspaceConflictMapping(
         workspaceId,
-        accountsToUpsert,
+        this.socialAccountRepo.upsertManyWithConnection(
+          workspaceId,
+          accountsToUpsert,
+        ),
+        'One or more selected social accounts are already connected to another workspace.',
       );
 
       // Enqueue sync jobs AFTER successful transaction
@@ -404,13 +442,17 @@ export class OAuthService {
       validProviderEnum,
       profile.id,
     );
+    if (existing && existing.workspaceId !== workspaceId) {
+      throw new OAuthWorkspaceConflictException(workspaceId);
+    }
     if (!existing) {
       await this.entitlementsService.assertSocialAccountLimit(workspaceId, 1);
     }
 
     // Save to DB
-    const { account, isNew } =
-      await this.socialAccountRepo.upsertWithConnection(
+    const { account, isNew } = await this.runWithWorkspaceConflictMapping(
+      workspaceId,
+      this.socialAccountRepo.upsertWithConnection(
         workspaceId,
         {
           id: generateId(),
@@ -432,7 +474,8 @@ export class OAuthService {
           expiresAt: profileCreds.expiresAt,
           grantedScopes,
         },
-      );
+      ),
+    );
 
     try {
       const syncPayload: SyncJobData = {
