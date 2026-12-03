@@ -24,13 +24,18 @@ export async function configureApp(
 ): Promise<INestApplication> {
   const isProduction = process.env.NODE_ENV === 'production';
 
-  // Configure Express Trust Proxy
+  // Configure Express Trust Proxy on the underlying Express instance directly:
+  // NestFactory's adapter proxy lacks a `has` trap, so `'set' in app` is false.
+  const expressInstance =
+    typeof app.getHttpAdapter === 'function'
+      ? app.getHttpAdapter()?.getInstance?.()
+      : undefined;
   if (
-    'set' in app &&
-    typeof (app as unknown as { set: unknown }).set === 'function'
+    expressInstance &&
+    typeof (expressInstance as { set?: unknown }).set === 'function'
   ) {
     configureTrustProxy(
-      app as unknown as { set(setting: string, val: unknown): unknown },
+      expressInstance as { set(setting: string, val: unknown): unknown },
       process.env.TRUST_PROXY,
       isProduction,
     );

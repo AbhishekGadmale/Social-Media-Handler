@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { bootstrap } from './main';
+import { configureTrustProxy } from './config/trust-proxy';
 
 const createMock = vi.fn();
 
@@ -28,13 +29,18 @@ describe('API Bootstrap', () => {
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   let mockApp: Record<string, unknown>;
+  let mockExpressInstance: { set: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
     process.env = { ...originalEnv, NODE_ENV: 'test' };
+    mockExpressInstance = { set: vi.fn() };
     mockApp = {
       useLogger: vi.fn(),
       get: vi.fn().mockReturnValue({}),
+      getHttpAdapter: vi.fn().mockReturnValue({
+        getInstance: vi.fn().mockReturnValue(mockExpressInstance),
+      }),
       resolve: vi.fn().mockResolvedValue({}),
       enableCors: vi.fn(),
       use: vi.fn(),
@@ -115,9 +121,15 @@ describe('API Bootstrap', () => {
     process.env.API_PUBLIC_URL = 'http://localhost:3001';
     process.env.OBJECT_STORAGE_PUBLIC_ENDPOINT = 'http://localhost:9000';
     process.env.RESEND_API_KEY = 're_test_key_production_123';
+    process.env.TRUST_PROXY = '2';
 
     await expect(bootstrap()).resolves.toBeUndefined();
     expect(createMock).toHaveBeenCalledTimes(1);
+    expect(configureTrustProxy).toHaveBeenCalledWith(
+      mockExpressInstance,
+      '2',
+      true,
+    );
     expect(mockApp.listen).toHaveBeenCalledWith(3001);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { execSync } from 'child_process';
 
@@ -404,6 +405,131 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
       expect(baseYaml).toContain('3000:3000');
       expect(baseYaml).toContain('5432:5432');
       expect(baseYaml).toContain('6379:6379');
+      expect(baseYaml).not.toContain('ALLOW_INSECURE_HTTP_AUTH');
+    });
+
+    it('declares Next.js public build args in apps/web/Dockerfile and staging compose, and parameterizes docker-compose.yml (including worker storage and local MinIO profile)', () => {
+      const webDockerfile = fs.readFileSync(
+        path.join(rootDir, 'apps/web/Dockerfile'),
+        'utf8',
+      );
+      expect(webDockerfile).toContain('ARG NEXT_PUBLIC_API_URL');
+      expect(webDockerfile).toContain('ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY');
+      expect(webDockerfile).toContain('ARG NEXT_PUBLIC_GOOGLE_CLIENT_ID');
+
+      const stagingYaml = fs.readFileSync(stagingComposePath, 'utf8');
+      expect(stagingYaml).toMatch(
+        /web:[\s\S]*?NEXT_PUBLIC_TURNSTILE_SITE_KEY:\s*\$\{NEXT_PUBLIC_TURNSTILE_SITE_KEY:-\}/,
+      );
+      expect(stagingYaml).toMatch(
+        /web:[\s\S]*?NEXT_PUBLIC_GOOGLE_CLIENT_ID:\s*\$\{NEXT_PUBLIC_GOOGLE_CLIENT_ID:-\}/,
+      );
+
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'compose-test-'));
+      const devEnvPath = path.join(tempDir, 'dev.env');
+      const prodEnvPath = path.join(tempDir, 'prod.env');
+      try {
+        fs.writeFileSync(
+          devEnvPath,
+          'TOKEN_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n',
+        );
+        fs.writeFileSync(
+          prodEnvPath,
+          [
+            'TOKEN_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            'FRONTEND_URL=https://app.example.com',
+            'API_PUBLIC_URL=https://api.example.com',
+            'NEXT_PUBLIC_API_URL=https://api.example.com/api/v1',
+            'OBJECT_STORAGE_ENDPOINT=https://r2.example.com',
+            'OBJECT_STORAGE_PUBLIC_ENDPOINT=https://media.example.com',
+            'TRUST_PROXY=2',
+            'NEXT_PUBLIC_TURNSTILE_SITE_KEY=turnstile-test-key',
+            'NEXT_PUBLIC_GOOGLE_CLIENT_ID=google-test-client-id',
+          ].join('\n'),
+        );
+
+        const cleanEnv = { ...process.env };
+        for (const key of [
+          'FRONTEND_URL',
+          'API_PUBLIC_URL',
+          'NEXT_PUBLIC_API_URL',
+          'OBJECT_STORAGE_ENDPOINT',
+          'OBJECT_STORAGE_PUBLIC_ENDPOINT',
+          'TRUST_PROXY',
+          'NEXT_PUBLIC_TURNSTILE_SITE_KEY',
+          'NEXT_PUBLIC_GOOGLE_CLIENT_ID',
+        ]) {
+          delete cleanEnv[key];
+        }
+
+        const defaultServices = execSync(
+          `docker compose --env-file "${devEnvPath}" -f "${baseComposePath}" config --services`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        )
+          .trim()
+          .split(/\r?\n/);
+        expect(defaultServices).not.toContain('minio');
+        expect(defaultServices).not.toContain('minio-create-bucket');
+
+        const localProfileServices = execSync(
+          `docker compose --profile local --env-file "${devEnvPath}" -f "${baseComposePath}" config --services`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        )
+          .trim()
+          .split(/\r?\n/);
+        expect(localProfileServices).toContain('minio');
+        expect(localProfileServices).toContain('minio-create-bucket');
+
+        const devYaml = execSync(
+          `docker compose --env-file "${devEnvPath}" -f "${baseComposePath}" config`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        expect(devYaml).toContain('FRONTEND_URL: http://localhost:3000');
+        expect(devYaml).toContain('API_PUBLIC_URL: http://localhost:3001');
+        expect(devYaml).toContain(
+          'NEXT_PUBLIC_API_URL: http://localhost:3001/api/v1',
+        );
+        expect(devYaml).toMatch(
+          /api:[\s\S]*?OBJECT_STORAGE_ENDPOINT: http:\/\/minio:9000[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: http:\/\/localhost:9000/,
+        );
+        expect(devYaml).toMatch(
+          /worker:[\s\S]*?OBJECT_STORAGE_ENDPOINT: http:\/\/minio:9000[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: http:\/\/localhost:9000/,
+        );
+        expect(devYaml).toContain('TRUST_PROXY: ""');
+
+        const prodYaml = execSync(
+          `docker compose --env-file "${prodEnvPath}" -f "${baseComposePath}" config`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        expect(prodYaml).toContain('FRONTEND_URL: https://app.example.com');
+        expect(prodYaml).toContain('API_PUBLIC_URL: https://api.example.com');
+        expect(prodYaml).toContain(
+          'NEXT_PUBLIC_API_URL: https://api.example.com/api/v1',
+        );
+        expect(prodYaml).toMatch(
+          /api:[\s\S]*?OBJECT_STORAGE_ENDPOINT: https:\/\/r2\.example\.com[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: https:\/\/media\.example\.com/,
+        );
+        expect(prodYaml).toMatch(
+          /worker:[\s\S]*?OBJECT_STORAGE_ENDPOINT: https:\/\/r2\.example\.com[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: https:\/\/media\.example\.com/,
+        );
+        expect(prodYaml).toContain('TRUST_PROXY: "2"');
+        expect(prodYaml).toContain(
+          'NEXT_PUBLIC_TURNSTILE_SITE_KEY: turnstile-test-key',
+        );
+        expect(prodYaml).toContain(
+          'NEXT_PUBLIC_GOOGLE_CLIENT_ID: google-test-client-id',
+        );
+      } catch (err: any) {
+        if (err.message?.includes('docker: command not found')) {
+          console.warn(
+            'Docker CLI not accessible; skipped docker compose config test',
+          );
+          return;
+        }
+        throw err;
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });
