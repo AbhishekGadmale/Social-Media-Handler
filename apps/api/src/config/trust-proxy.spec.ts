@@ -1,8 +1,36 @@
-import { describe, it, expect } from 'vitest';
-import { ExpressAdapter } from '@nestjs/platform-express';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Controller, Get, Module, Req } from '@nestjs/common';
+import { APP_GUARD, NestFactory } from '@nestjs/core';
+import {
+  ExpressAdapter,
+  NestExpressApplication,
+} from '@nestjs/platform-express';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import type { Express, Request, Response } from 'express';
+import { PinoLogger } from 'nestjs-pino';
 import request from 'supertest';
+import { UserRepository, WorkspaceMemberRepository } from '@agency-os/database';
+import { SessionManager } from '@agency-os/session';
 import { parseTrustProxy, configureTrustProxy } from './trust-proxy';
+import { NEST_APP_OPTIONS, configureApp } from '../main';
+import { AuthController } from '../modules/auth/auth.controller';
+import { AuthService } from '../modules/auth/auth.service';
+import { TurnstileService } from '../modules/auth/turnstile.service';
+import { GoogleTokenVerifierService } from '../modules/auth/google-token-verifier.service';
+import { AuditService } from '../modules/core/audit.service';
+
+@Controller('test-proxy-probe')
+class TrustProxyProbeController {
+  @Get()
+  probe(@Req() req: Request) {
+    return {
+      ip: req.ip,
+      ips: req.ips,
+      protocol: req.protocol,
+      secure: req.secure,
+    };
+  }
+}
 
 describe('Trust Proxy Configuration', () => {
   describe('parseTrustProxy unit tests', () => {
@@ -198,6 +226,225 @@ describe('Trust Proxy Configuration', () => {
       expect(res.status).toBe(200);
       expect(res.body.protocol).toBe('http');
       expect(res.body.secure).toBe(false);
+    });
+  });
+
+  describe('NestJS configureApp integration tests (NestFactory + AuthController)', () => {
+    const originalEnv = process.env;
+    let appsToClose: NestExpressApplication[] = [];
+
+    const authServiceMock = {
+      signup: vi.fn(),
+      verifyEmail: vi.fn(),
+    };
+    const turnstileServiceMock = {
+      verify: vi.fn(),
+    };
+
+    @Module({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 2 }])],
+      controllers: [AuthController, TrustProxyProbeController],
+      providers: [
+        { provide: AuthService, useValue: authServiceMock },
+        { provide: WorkspaceMemberRepository, useValue: {} },
+        {
+          provide: AuditService,
+          useValue: { logAction: vi.fn(), logActionBestEffort: vi.fn() },
+        },
+        { provide: TurnstileService, useValue: turnstileServiceMock },
+        { provide: GoogleTokenVerifierService, useValue: {} },
+        { provide: SessionManager, useValue: {} },
+        { provide: UserRepository, useValue: {} },
+        {
+          provide: PinoLogger,
+          useValue: { error: vi.fn(), setContext: vi.fn() },
+        },
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+      ],
+    })
+    class TestTrustProxyModule {}
+
+    const bootConfiguredNestApp = async (
+      trustProxyEnv: string | undefined,
+      nodeEnv = 'production',
+    ): Promise<NestExpressApplication> => {
+      process.env.NODE_ENV = nodeEnv;
+      if (trustProxyEnv === undefined) {
+        delete process.env.TRUST_PROXY;
+      } else {
+        process.env.TRUST_PROXY = trustProxyEnv;
+      }
+      delete process.env.ALLOW_INSECURE_HTTP_AUTH;
+
+      const app = await NestFactory.create<NestExpressApplication>(
+        TestTrustProxyModule,
+        { ...NEST_APP_OPTIONS, logger: false },
+      );
+      await configureApp(app);
+      await app.init();
+      appsToClose.push(app);
+      return app;
+    };
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      process.env = { ...originalEnv };
+      authServiceMock.signup.mockResolvedValue({
+        message: 'Registration request received.',
+      });
+      authServiceMock.verifyEmail.mockResolvedValue({
+        message: 'Email verified successfully.',
+      });
+      turnstileServiceMock.verify.mockResolvedValue(true);
+    });
+
+    afterEach(async () => {
+      await Promise.all(appsToClose.map((app) => app.close()));
+      appsToClose = [];
+      process.env = originalEnv;
+    });
+
+    it('reproduces production failure unless trust proxy reaches Express: TRUST_PROXY=true makes req.secure=true and req.ip=forwarded IP on signup', async () => {
+      const app = await bootConfiguredNestApp('true', 'production');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/auth/signup')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '203.0.113.195')
+        .send({
+          name: 'Test User',
+          email: 'user@example.com',
+          password: 'StrongPassword#2026!',
+          termsAccepted: true,
+          ageConfirmed: true,
+        });
+
+      expect(res.status).toBe(201);
+      expect(turnstileServiceMock.verify).toHaveBeenCalledWith(
+        undefined,
+        '203.0.113.195',
+      );
+      expect(authServiceMock.signup).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'user@example.com' }),
+        undefined,
+        expect.objectContaining({ ipAddress: '203.0.113.195' }),
+      );
+    });
+
+    it('Cloudflare Tunnel TRUST_PROXY=2 passes signup and verify-email HTTPS gates and resolves real client req.ip', async () => {
+      const app = await bootConfiguredNestApp('2', 'production');
+
+      const probeRes = await request(app.getHttpServer())
+        .get('/api/test-proxy-probe')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '203.0.113.195, 127.0.0.1');
+
+      expect(probeRes.status).toBe(200);
+      expect(probeRes.body.secure).toBe(true);
+      expect(probeRes.body.protocol).toBe('https');
+      expect(probeRes.body.ip).toBe('203.0.113.195');
+
+      const signupRes = await request(app.getHttpServer())
+        .post('/api/v1/auth/signup')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '198.51.100.77, 127.0.0.1')
+        .send({
+          name: 'Tunnel User',
+          email: 'tunnel@example.com',
+          password: 'StrongPassword#2026!',
+          termsAccepted: true,
+          ageConfirmed: true,
+        });
+
+      expect(signupRes.status).toBe(201);
+      expect(authServiceMock.signup).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'tunnel@example.com' }),
+        undefined,
+        expect.objectContaining({ ipAddress: '198.51.100.77' }),
+      );
+
+      const verifyRes = await request(app.getHttpServer())
+        .post('/api/v1/auth/verify-email')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '198.51.100.77, 127.0.0.1')
+        .send({ token: 'a'.repeat(32) });
+
+      expect(verifyRes.status).toBe(200);
+      expect(authServiceMock.verifyEmail).toHaveBeenCalledWith(
+        'a'.repeat(32),
+        undefined,
+        expect.objectContaining({ ipAddress: '198.51.100.77' }),
+      );
+    });
+
+    it('production with TRUST_PROXY unset defaults to 1 hop and passes signup HTTPS gate', async () => {
+      const app = await bootConfiguredNestApp(undefined, 'production');
+
+      const signupRes = await request(app.getHttpServer())
+        .post('/api/v1/auth/signup')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '198.51.100.25')
+        .send({
+          name: 'Default Prod User',
+          email: 'default-prod@example.com',
+          password: 'StrongPassword#2026!',
+          termsAccepted: true,
+          ageConfirmed: true,
+        });
+
+      expect(signupRes.status).toBe(201);
+      expect(authServiceMock.signup).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'default-prod@example.com' }),
+        undefined,
+        expect.objectContaining({ ipAddress: '198.51.100.25' }),
+      );
+    });
+
+    it('still blocks plain HTTP signup in production when X-Forwarded-Proto is absent or http', async () => {
+      const app = await bootConfiguredNestApp('2', 'production');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/auth/signup')
+        .set('X-Forwarded-Proto', 'http')
+        .set('X-Forwarded-For', '203.0.113.195, 127.0.0.1')
+        .send({
+          name: 'Http User',
+          email: 'http@example.com',
+          password: 'StrongPassword#2026!',
+          termsAccepted: true,
+          ageConfirmed: true,
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error?.message).toMatch(
+        /HTTPS is required for registration in production/,
+      );
+      expect(authServiceMock.signup).not.toHaveBeenCalled();
+    });
+
+    it('rate limits per forwarded client IP rather than collapsing users to loopback', async () => {
+      const app = await bootConfiguredNestApp('2', 'production');
+
+      for (let i = 0; i < 2; i++) {
+        const res = await request(app.getHttpServer())
+          .get('/api/test-proxy-probe')
+          .set('X-Forwarded-Proto', 'https')
+          .set('X-Forwarded-For', '203.0.113.10, 127.0.0.1');
+        expect(res.status).toBe(200);
+      }
+
+      const throttledRes = await request(app.getHttpServer())
+        .get('/api/test-proxy-probe')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '203.0.113.10, 127.0.0.1');
+      expect(throttledRes.status).toBe(429);
+
+      const otherClientRes = await request(app.getHttpServer())
+        .get('/api/test-proxy-probe')
+        .set('X-Forwarded-Proto', 'https')
+        .set('X-Forwarded-For', '198.51.100.20, 127.0.0.1');
+      expect(otherClientRes.status).toBe(200);
+      expect(otherClientRes.body.ip).toBe('198.51.100.20');
     });
   });
 });

@@ -117,7 +117,7 @@ STAGING_BIND_IP="127.0.0.1"
 STAGING_PORT="80"
 
 # Express Proxy Trust
-# Value MUST be 2 for the 2-hop chain: Cloudflare Edge -> cloudflared (127.0.0.1) -> NGINX -> API
+# Value MUST be 2 for the Cloudflare Tunnel 2-hop topology (Cloudflare Edge + cloudflared tunnel, including via loopback NGINX -> API)
 TRUST_PROXY="2"
 
 # Security Enforcement
