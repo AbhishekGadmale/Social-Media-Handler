@@ -6782,3 +6782,40 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - `grep -rn ALLOW_INSECURE_HTTP_AUTH docker-compose.yml docker-compose.staging.yml`: exited `0`, returning only pre-existing `docker-compose.staging.yml:87:      ALLOW_INSECURE_HTTP_AUTH: ${ALLOW_INSECURE_HTTP_AUTH:-false}` and zero matches in `docker-compose.yml`.
   - `pnpm --filter @agency-os/api test -- src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 24/24 tests PASS** (including `configures production NODE_ENV, TRUST_PROXY, and ALLOW_INSECURE_HTTP_AUTH override (H2)`).
 - **Release Gate**: Do NOT merge without independent review and 6/6 green CI on the PR head. Live deployment remains **STRICT NO-GO**.
+
+---
+
+## 97. Trust Proxy Behind Cloudflare Tunnel + Production Compose Parameterisation (2026-12-03)
+
+- **Pull Request**: [#110](https://github.com/AbhishekGadmale/Social-Media-Handler/pull/110)
+- **Branch**: `fix/trust-proxy-production-config` (base `main` at `de04b6c51faf5e21bef26a14aecf3459f363a4bf`; round-1 reviewed commit `935bec39be620876b6f10a284eae57aae14f2178`)
+- **PR head at approval**: `pending re-review` *(PR #110 review round 1 at `935bec39be620876b6f10a284eae57aae14f2178` passed 6/6 CI checks and returned `REQUEST CHANGES`; round-1 blocker + suggestions applied for re-review — never label an unapproved head as "final head", "current head", or "latest head")*.
+- **Diagnosed Root Cause**:
+  - `apps/api/src/main.ts` (`configureApp`) previously gated `configureTrustProxy(...)` with `'set' in app && typeof ...set === 'function'`.
+  - `NestFactory.create<NestExpressApplication>(...)` (`@nestjs/core@11.2.1`, `createAdapterProxy`) wraps `NestApplication` in a JS `Proxy` implementing only a `get` trap (forwarding `.set` to `ExpressAdapter`) and no `has` trap. Because `NestApplication` itself has no `.set` property, `'set' in app` evaluated to `false` at runtime on both `NestFactory.create(...)` and `TestingModule.createNestApplication(...)` (verified against `@nestjs/platform-express@11.2.1` + Express `5.2.1`).
+  - Consequently, `configureTrustProxy` never ran, Express stayed on `trust proxy = false`, `req.secure` evaluated to `false` even with `X-Forwarded-Proto: https` (triggering `400 Bad Request` on `POST /api/v1/auth/signup` and `/verify-email`), and `req.ip` collapsed to the loopback/Docker socket IP (sharing `ThrottlerGuard` rate limits across all users).
+  - Additionally, `docker-compose.yml` hard-coded localhost/minio defaults for `api`, `worker`, and `web`, omitted `TRUST_PROXY` pass-through, started MinIO services without a local profile, and `apps/web/Dockerfile` / `docker-compose.staging.yml` lacked `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` build arguments.
+- **Exact Files Changed**:
+  - `apps/api/src/main.ts`: Updated `configureApp(app)` to pass `app.getHttpAdapter()?.getInstance?.()` directly to `configureTrustProxy(...)` when `.set` is a function (preserving `parseTrustProxy` / `configureTrustProxy` in `apps/api/src/config/trust-proxy.ts` and all HTTPS enforcement gates in `apps/api/src/modules/auth/auth.controller.ts`).
+  - `apps/api/src/main.spec.ts`: Added `getHttpAdapter().getInstance()` to `mockApp` and asserted `configureTrustProxy` receives the underlying Express instance in production `bootstrap()`.
+  - `apps/api/src/config/trust-proxy.spec.ts`: Added 5 `NestFactory.create<NestExpressApplication>` + `configureApp` + `AuthController` + `ThrottlerGuard` integration tests (red-on-main, green-with-fix) proving `X-Forwarded-Proto: https` passes `/api/v1/auth/signup` and `/api/v1/auth/verify-email` under `TRUST_PROXY=true`, `TRUST_PROXY=2`, and `NODE_ENV=production` default (`1`), plain `http` remains rejected (`400`), and `req.ip` + per-IP throttling honor `X-Forwarded-For`.
+  - `docker-compose.yml`: Parameterized `api` (`FRONTEND_URL`, `API_PUBLIC_URL`, `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_PUBLIC_ENDPOINT`, added `TRUST_PROXY: "${TRUST_PROXY:-}"`), parameterized `worker` (`OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_PUBLIC_ENDPOINT`), parameterized `web` (`NEXT_PUBLIC_API_URL` in `build.args` & `environment`, plus `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in `build.args`), and added `profiles: ["local"]` to `minio` and `minio-create-bucket` (`migration` continues to depend solely on `postgres`).
+  - `docker-compose.staging.yml`: Added `NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:-}` to `web.build.args`.
+  - `apps/web/Dockerfile`: Added `ARG` and `ENV` declarations for `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in the `installer` build stage.
+  - `.env.example`: Added commented `# NEXT_PUBLIC_TURNSTILE_SITE_KEY=` and `# NEXT_PUBLIC_GOOGLE_CLIENT_ID=` entries after `NEXT_PUBLIC_API_URL`, and clarified `TRUST_PROXY=2` for the 2-hop Cloudflare Tunnel topology.
+  - `docs/phase-6-6-staging-operator-runbook.md`: Clarified `TRUST_PROXY="2"` comment for the Cloudflare Tunnel 2-hop topology.
+  - `apps/api/src/config/staging-deployment.spec.ts`: Added assertions for `apps/web/Dockerfile` and `docker-compose.staging.yml` public build args, absence of `ALLOW_INSECURE_HTTP_AUTH` in `docker-compose.yml`, `api` + `worker` production/dev `docker compose config` substitution, and `profiles: ["local"]` filtering on `minio` and `minio-create-bucket`.
+  - `IMPLEMENTATION_STATUS.md`: Added this §97 record.
+- **Verification Commands & Outputs (observed locally after code/config edits)**:
+  - `pnpm --filter @agency-os/api test src/config/trust-proxy.spec.ts src/config/staging-deployment.spec.ts src/main.spec.ts`: exited `0`, **3/3 test files, 52/52 tests PASS** (`staging-deployment.spec.ts` `25/25`, `trust-proxy.spec.ts` `21/21`, `main.spec.ts` `6/6`).
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 357/357 tests PASS**.
+  - `pnpm --filter @agency-os/database test src/crypto/encryption.spec.ts`: exited `0`, **1/1 test file, 17/17 tests PASS**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+  - `pnpm turbo run lint`: exited `0`, **9/9 tasks successful (`0` errors)**.
+  - `pnpm turbo run typecheck`: exited `0`, **10/10 tasks successful (`0` errors)**.
+  - `docker compose --env-file ... -f docker-compose.yml config` & `--services` / `--profile local`: exited `0`; default `config --services` outputs `postgres`, `redis`, `migration`, `api`, `web`, `worker` (excluding `minio`/`minio-create-bucket`); `--profile local config --services` includes `minio` and `minio-create-bucket`; `api` and `worker` both resolve `OBJECT_STORAGE_ENDPOINT` and `OBJECT_STORAGE_PUBLIC_ENDPOINT` to production URLs when set and localhost/minio defaults when unset.
+  - `docker compose --env-file ... -f docker-compose.staging.yml config`: exited `0`, resolves `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` under `web.build.args`; `-f docker-compose.yml -f docker-compose.staging.yml config --services` resolves `postgres`, `redis`, `migration`, `api`, `web`, `worker`, `ingress`.
+  - Round-1 PR head `935bec39be620876b6f10a284eae57aae14f2178` CI: 6/6 green (`Code Quality (Lint & Typecheck)`, `Tests`, `API E2E Tests`, `Application Builds`, `Docker Build & Smoke Test`, `GitGuardian Security Checks`); re-running on the updated commit after push.
+- **Release Gate & Post-Merge Deploy Note**:
+  - Do NOT merge until 6/6 CI is green on the new PR head and independent re-review approves.
+  - After merge and VPS `git pull` + rebuild, remove `ALLOW_INSECURE_HTTP_AUTH: "true"` from `/opt/agency-os/docker-compose.override.yml`, recreate `api`, verify signup works without the bypass, and then remove `/opt/agency-os/docker-compose.override.yml` or reduce it to a comment.

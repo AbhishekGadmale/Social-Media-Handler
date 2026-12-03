@@ -408,7 +408,7 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
       expect(baseYaml).not.toContain('ALLOW_INSECURE_HTTP_AUTH');
     });
 
-    it('declares Next.js public build args in apps/web/Dockerfile and parameterizes docker-compose.yml for prod and dev', () => {
+    it('declares Next.js public build args in apps/web/Dockerfile and staging compose, and parameterizes docker-compose.yml (including worker storage and local MinIO profile)', () => {
       const webDockerfile = fs.readFileSync(
         path.join(rootDir, 'apps/web/Dockerfile'),
         'utf8',
@@ -416,6 +416,14 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
       expect(webDockerfile).toContain('ARG NEXT_PUBLIC_API_URL');
       expect(webDockerfile).toContain('ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY');
       expect(webDockerfile).toContain('ARG NEXT_PUBLIC_GOOGLE_CLIENT_ID');
+
+      const stagingYaml = fs.readFileSync(stagingComposePath, 'utf8');
+      expect(stagingYaml).toMatch(
+        /web:[\s\S]*?NEXT_PUBLIC_TURNSTILE_SITE_KEY:\s*\$\{NEXT_PUBLIC_TURNSTILE_SITE_KEY:-\}/,
+      );
+      expect(stagingYaml).toMatch(
+        /web:[\s\S]*?NEXT_PUBLIC_GOOGLE_CLIENT_ID:\s*\$\{NEXT_PUBLIC_GOOGLE_CLIENT_ID:-\}/,
+      );
 
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'compose-test-'));
       const devEnvPath = path.join(tempDir, 'dev.env');
@@ -454,6 +462,24 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
           delete cleanEnv[key];
         }
 
+        const defaultServices = execSync(
+          `docker compose --env-file "${devEnvPath}" -f "${baseComposePath}" config --services`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        )
+          .trim()
+          .split(/\r?\n/);
+        expect(defaultServices).not.toContain('minio');
+        expect(defaultServices).not.toContain('minio-create-bucket');
+
+        const localProfileServices = execSync(
+          `docker compose --profile local --env-file "${devEnvPath}" -f "${baseComposePath}" config --services`,
+          { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+        )
+          .trim()
+          .split(/\r?\n/);
+        expect(localProfileServices).toContain('minio');
+        expect(localProfileServices).toContain('minio-create-bucket');
+
         const devYaml = execSync(
           `docker compose --env-file "${devEnvPath}" -f "${baseComposePath}" config`,
           { env: cleanEnv, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
@@ -463,9 +489,11 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
         expect(devYaml).toContain(
           'NEXT_PUBLIC_API_URL: http://localhost:3001/api/v1',
         );
-        expect(devYaml).toContain('OBJECT_STORAGE_ENDPOINT: http://minio:9000');
-        expect(devYaml).toContain(
-          'OBJECT_STORAGE_PUBLIC_ENDPOINT: http://localhost:9000',
+        expect(devYaml).toMatch(
+          /api:[\s\S]*?OBJECT_STORAGE_ENDPOINT: http:\/\/minio:9000[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: http:\/\/localhost:9000/,
+        );
+        expect(devYaml).toMatch(
+          /worker:[\s\S]*?OBJECT_STORAGE_ENDPOINT: http:\/\/minio:9000[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: http:\/\/localhost:9000/,
         );
         expect(devYaml).toContain('TRUST_PROXY: ""');
 
@@ -478,11 +506,11 @@ describe('Phase 6: Staging/Deployment Hardening & Unified Ingress Configuration'
         expect(prodYaml).toContain(
           'NEXT_PUBLIC_API_URL: https://api.example.com/api/v1',
         );
-        expect(prodYaml).toContain(
-          'OBJECT_STORAGE_ENDPOINT: https://r2.example.com',
+        expect(prodYaml).toMatch(
+          /api:[\s\S]*?OBJECT_STORAGE_ENDPOINT: https:\/\/r2\.example\.com[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: https:\/\/media\.example\.com/,
         );
-        expect(prodYaml).toContain(
-          'OBJECT_STORAGE_PUBLIC_ENDPOINT: https://media.example.com',
+        expect(prodYaml).toMatch(
+          /worker:[\s\S]*?OBJECT_STORAGE_ENDPOINT: https:\/\/r2\.example\.com[\s\S]*?OBJECT_STORAGE_PUBLIC_ENDPOINT: https:\/\/media\.example\.com/,
         );
         expect(prodYaml).toContain('TRUST_PROXY: "2"');
         expect(prodYaml).toContain(

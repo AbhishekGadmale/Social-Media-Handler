@@ -29,6 +29,7 @@ services:
 
   minio:
     image: minio/minio:latest
+    profiles: ["local"]
     ports:
       - '9000:9000'
       - '9001:9001'
@@ -47,6 +48,7 @@ services:
 
   minio-create-bucket:
     image: minio/mc
+    profiles: ["local"]
     depends_on:
       minio:
         condition: service_healthy
@@ -130,8 +132,8 @@ services:
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-dummy-razorpay-key-secret}
       EMAIL_FROM: ${EMAIL_FROM:-Agency OS <hello@gadmaletechnologies.com>}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dummy-razorpay-webhook-secret}
-      OBJECT_STORAGE_ENDPOINT: http://minio:9000
-      OBJECT_STORAGE_PUBLIC_ENDPOINT: http://localhost:9000
+      OBJECT_STORAGE_ENDPOINT: ${OBJECT_STORAGE_ENDPOINT:-http://minio:9000}
+      OBJECT_STORAGE_PUBLIC_ENDPOINT: ${OBJECT_STORAGE_PUBLIC_ENDPOINT:-http://localhost:9000}
       OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
     depends_on:
       postgres:
