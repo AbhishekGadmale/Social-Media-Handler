@@ -40,6 +40,7 @@ import { AuditAction } from '@agency-os/database';
 import { AuditService } from '../core/audit.service';
 import { TurnstileService } from './turnstile.service';
 import { GoogleTokenVerifierService } from './google-token-verifier.service';
+import { resolveCookieDomain } from '../../config/cookie-domain';
 
 @Controller('v1/auth')
 export class AuthController {
@@ -183,18 +184,58 @@ export class AuthController {
     );
   }
 
+  private getBaseCookieOptions(
+    req: Request,
+    httpOnly: boolean,
+    domain?: string,
+  ): {
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: 'lax';
+    domain?: string;
+  } {
+    return {
+      httpOnly,
+      secure: Boolean(req.secure),
+      sameSite: 'lax',
+      ...(domain ? { domain } : {}),
+    };
+  }
+
+  private setSessionCookies(
+    req: Request,
+    res: Response,
+    sessionId: string,
+  ): void {
+    const csrfToken = crypto.randomBytes(32).toString('hex');
+    const maxAge = 7 * 24 * 60 * 60 * 1000; // 7 days
+    const domain = resolveCookieDomain();
+
+    res.cookie('session', sessionId, {
+      ...this.getBaseCookieOptions(req, true, domain),
+      maxAge,
+    });
+    res.cookie('csrfToken', csrfToken, {
+      ...this.getBaseCookieOptions(req, false, domain),
+      maxAge,
+    });
+
+    // Purge any pre-existing host-only cookies when issuing shared-domain cookies
+    // so cookie-parser does not read an older host-only value first.
+    if (domain && (req.cookies?.session || req.cookies?.csrfToken)) {
+      res.clearCookie('session', this.getBaseCookieOptions(req, true));
+      res.clearCookie('csrfToken', this.getBaseCookieOptions(req, false));
+    }
+  }
+
   private clearSessionCookies(req: Request, res: Response): void {
-    const isSecureRequest = Boolean(req.secure);
-    res.clearCookie('session', {
-      httpOnly: true,
-      secure: isSecureRequest,
-      sameSite: 'lax',
-    });
-    res.clearCookie('csrfToken', {
-      httpOnly: false,
-      secure: isSecureRequest,
-      sameSite: 'lax',
-    });
+    const domain = resolveCookieDomain();
+    res.clearCookie('session', this.getBaseCookieOptions(req, true, domain));
+    res.clearCookie('csrfToken', this.getBaseCookieOptions(req, false, domain));
+    if (domain) {
+      res.clearCookie('session', this.getBaseCookieOptions(req, true));
+      res.clearCookie('csrfToken', this.getBaseCookieOptions(req, false));
+    }
   }
 
   @Throttle({ default: RateLimitPolicies.auth })
@@ -267,23 +308,7 @@ export class AuthController {
       throw e;
     }
 
-    const csrfToken = crypto.randomBytes(32).toString('hex');
-    const secureCookie = isSecureRequest;
-
-    // Set cookies
-    res.cookie('session', sessionId, {
-      httpOnly: true,
-      secure: secureCookie,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
-
-    res.cookie('csrfToken', csrfToken, {
-      httpOnly: false,
-      secure: secureCookie,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    this.setSessionCookies(req, res, sessionId);
 
     return { message: 'Logged in successfully' };
   }
@@ -323,22 +348,7 @@ export class AuthController {
       body.ageConfirmed,
     );
 
-    const csrfToken = crypto.randomBytes(32).toString('hex');
-    const secureCookie = isSecureRequest;
-
-    res.cookie('session', result.sessionId, {
-      httpOnly: true,
-      secure: secureCookie,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
-
-    res.cookie('csrfToken', csrfToken, {
-      httpOnly: false,
-      secure: secureCookie,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    this.setSessionCookies(req, res, result.sessionId);
 
     return { message: 'Logged in successfully' };
   }
