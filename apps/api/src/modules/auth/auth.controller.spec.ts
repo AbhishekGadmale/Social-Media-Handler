@@ -1341,4 +1341,293 @@ describe('AuthController', () => {
       expect(res).toEqual({ message: 'Logged in successfully' });
     });
   });
+
+  describe('Shared cookie domain derivation (production vs localhost)', () => {
+    const origNodeEnv = process.env.NODE_ENV;
+    const origFrontendUrl = process.env.FRONTEND_URL;
+    const origApiPublicUrl = process.env.API_PUBLIC_URL;
+    const origAllowInsecure = process.env.ALLOW_INSECURE_HTTP_AUTH;
+
+    afterEach(() => {
+      process.env.NODE_ENV = origNodeEnv;
+      if (origFrontendUrl !== undefined) {
+        process.env.FRONTEND_URL = origFrontendUrl;
+      } else {
+        delete process.env.FRONTEND_URL;
+      }
+      if (origApiPublicUrl !== undefined) {
+        process.env.API_PUBLIC_URL = origApiPublicUrl;
+      } else {
+        delete process.env.API_PUBLIC_URL;
+      }
+      if (origAllowInsecure !== undefined) {
+        process.env.ALLOW_INSECURE_HTTP_AUTH = origAllowInsecure;
+      } else {
+        delete process.env.ALLOW_INSECURE_HTTP_AUTH;
+      }
+    });
+
+    it('sets shared domain on session and csrfToken for login in production apex+api config while preserving cookie attributes', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://example.com';
+      process.env.API_PUBLIC_URL = 'https://api.example.com';
+      delete process.env.ALLOW_INSECURE_HTTP_AUTH;
+
+      authServiceMock.login.mockResolvedValueOnce({
+        sessionId: 'sess-prod-domain',
+        user: { id: 'u-domain-1', email: 'test@example.com' },
+      });
+
+      const httpsReq = { ...reqMock, cookies: {}, secure: true };
+      await controller.login(
+        { email: 'test@example.com', password: 'password123' },
+        httpsReq as Request,
+        resMock as Response,
+      );
+
+      expect(resMock.cookie).toHaveBeenCalledWith(
+        'session',
+        'sess-prod-domain',
+        {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+          domain: 'example.com',
+        },
+      );
+      expect(resMock.cookie).toHaveBeenCalledWith(
+        'csrfToken',
+        expect.any(String),
+        {
+          httpOnly: false,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+          domain: 'example.com',
+        },
+      );
+      expect(resMock.clearCookie).not.toHaveBeenCalled();
+    });
+
+    it('purges legacy host-only cookies during login in production when incoming cookies exist', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://example.com';
+      process.env.API_PUBLIC_URL = 'https://api.example.com';
+      delete process.env.ALLOW_INSECURE_HTTP_AUTH;
+
+      authServiceMock.login.mockResolvedValueOnce({
+        sessionId: 'sess-prod-upgrade',
+        user: { id: 'u-domain-1', email: 'test@example.com' },
+      });
+
+      const httpsReq = {
+        ...reqMock,
+        cookies: { session: 'old-host-only', csrfToken: 'old-csrf' },
+        secure: true,
+      };
+      await controller.login(
+        { email: 'test@example.com', password: 'password123' },
+        httpsReq as Request,
+        resMock as Response,
+      );
+
+      expect(resMock.clearCookie).toHaveBeenCalledWith('session', {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+      });
+      expect(resMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: true,
+        sameSite: 'lax',
+      });
+    });
+
+    it('sets shared domain on session and csrfToken for googleSignIn (Google signup/login) in production apex+api config', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://example.com';
+      process.env.API_PUBLIC_URL = 'https://api.example.com';
+      delete process.env.ALLOW_INSECURE_HTTP_AUTH;
+
+      googleTokenVerifierServiceMock.verify.mockResolvedValueOnce({
+        email: 'newgoogle@example.com',
+        name: 'New Google User',
+      });
+      authServiceMock.googleSignIn.mockResolvedValueOnce({
+        sessionId: 'sess-google-domain',
+        user: { id: 'u-google-domain', email: 'newgoogle@example.com' },
+      });
+
+      const httpsReq = { ...reqMock, secure: true };
+      await controller.googleSignIn(
+        {
+          credential: 'valid-credential',
+          termsAccepted: true,
+          ageConfirmed: true,
+        },
+        httpsReq as Request,
+        resMock as Response,
+      );
+
+      expect(resMock.cookie).toHaveBeenCalledWith(
+        'session',
+        'sess-google-domain',
+        {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+          domain: 'example.com',
+        },
+      );
+      expect(resMock.cookie).toHaveBeenCalledWith(
+        'csrfToken',
+        expect.any(String),
+        {
+          httpOnly: false,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: 7 * 24 * 60 * 60 * 1000,
+          domain: 'example.com',
+        },
+      );
+    });
+
+    it('passes matching domain to clearSessionCookies via logout, revokeAllSessions, and revokeSession in production apex+api config', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://example.com';
+      process.env.API_PUBLIC_URL = 'https://api.example.com';
+
+      const httpsReq = { ...reqMock, secure: true };
+      authServiceMock.logout.mockResolvedValueOnce(undefined);
+      await controller.logout(httpsReq as Request, resMock as Response);
+
+      expect(resMock.clearCookie).toHaveBeenCalledWith('session', {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+      expect(resMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+
+      resMock.clearCookie.mockClear();
+      authServiceMock.revokeAllUserSessions.mockResolvedValueOnce(undefined);
+      await controller.revokeAllSessions(
+        { id: 'user-auth-1' } as any,
+        httpsReq as Request,
+        resMock as Response,
+      );
+      expect(resMock.clearCookie).toHaveBeenCalledWith('session', {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+      expect(resMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+
+      resMock.clearCookie.mockClear();
+      authServiceMock.revokeSession.mockResolvedValueOnce(undefined);
+      await controller.revokeSession(
+        'sess-abc-123',
+        { id: 'user-auth-1' } as any,
+        httpsReq as Request,
+        resMock as Response,
+      );
+      expect(resMock.clearCookie).toHaveBeenCalledWith('session', {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+      expect(resMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: true,
+        sameSite: 'lax',
+        domain: 'example.com',
+      });
+    });
+
+    it('omits domain on localhost for login, googleSignIn, and clearSessionCookies', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.FRONTEND_URL = 'http://localhost:3000';
+      process.env.API_PUBLIC_URL = 'http://localhost:3001';
+
+      authServiceMock.login.mockResolvedValueOnce({
+        sessionId: 'sess-local-login',
+        user: { id: 'u-local', email: 'local@example.com' },
+      });
+      const httpReq = { ...reqMock, secure: false };
+      await controller.login(
+        { email: 'local@example.com', password: 'password123' },
+        httpReq as Request,
+        resMock as Response,
+      );
+
+      const loginSessionOpts = resMock.cookie.mock.calls[0][2];
+      const loginCsrfOpts = resMock.cookie.mock.calls[1][2];
+      expect(loginSessionOpts).not.toHaveProperty('domain');
+      expect(loginCsrfOpts).not.toHaveProperty('domain');
+
+      resMock.cookie.mockClear();
+      googleTokenVerifierServiceMock.verify.mockResolvedValueOnce({
+        email: 'local@example.com',
+        name: 'Local User',
+      });
+      authServiceMock.googleSignIn.mockResolvedValueOnce({
+        sessionId: 'sess-local-google',
+        user: { id: 'u-local', email: 'local@example.com' },
+      });
+      await controller.googleSignIn(
+        { credential: 'valid-cred', termsAccepted: true, ageConfirmed: true },
+        httpReq as Request,
+        resMock as Response,
+      );
+
+      const googleSessionOpts = resMock.cookie.mock.calls[0][2];
+      const googleCsrfOpts = resMock.cookie.mock.calls[1][2];
+      expect(googleSessionOpts).not.toHaveProperty('domain');
+      expect(googleCsrfOpts).not.toHaveProperty('domain');
+
+      authServiceMock.logout.mockResolvedValueOnce(undefined);
+      await controller.logout(httpReq as Request, resMock as Response);
+      expect(resMock.clearCookie.mock.calls[0][1]).not.toHaveProperty('domain');
+      expect(resMock.clearCookie.mock.calls[1][1]).not.toHaveProperty('domain');
+    });
+
+    it('keeps email signup issuing zero cookies even in production cross-subdomain config', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://example.com';
+      process.env.API_PUBLIC_URL = 'https://api.example.com';
+
+      authServiceMock.signup.mockResolvedValueOnce({
+        message: 'Registration request received.',
+      });
+
+      const httpsReq = { ...reqMock, secure: true };
+      const result = await controller.signup(
+        {
+          name: 'Signup User',
+          email: 'signup@example.com',
+          password: 'Password123!',
+          termsAccepted: true,
+          ageConfirmed: true,
+        },
+        httpsReq as Request,
+      );
+
+      expect(result).toEqual({ message: 'Registration request received.' });
+      expect(resMock.cookie).not.toHaveBeenCalled();
+    });
+  });
 });

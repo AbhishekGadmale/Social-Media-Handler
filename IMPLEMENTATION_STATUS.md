@@ -6819,3 +6819,31 @@ Config-only changes across 3 files with 0 application code modifications (strict
 - **Release Gate & Post-Merge Deploy Note**:
   - Do NOT merge until 6/6 CI is green on the new PR head and independent re-review approves.
   - After merge and VPS `git pull` + rebuild, remove `ALLOW_INSECURE_HTTP_AUTH: "true"` from `/opt/agency-os/docker-compose.override.yml`, recreate `api`, verify signup works without the bypass, and then remove `/opt/agency-os/docker-compose.override.yml` or reduce it to a comment.
+
+---
+
+## 98. Shared Registrable Domain for Cross-Subdomain CSRF & Session Cookies (2026-12-04)
+
+- **Branch**: `fix/csrf-cookie-domain` (base `main` at `52b7d1bc2de4a2055d4a2591f9f2305f4f36b41c`; code commit `7117f75a2b0042aa2330a9acf752b72876701827`)
+- **PR head at approval**: `pending independent review` *(awaiting CI and independent review; never label an unapproved or pre-docs SHA as "final head" or "current head")*.
+- **Diagnosed Root Cause**:
+  - `apps/api/src/modules/auth/auth.controller.ts` previously called `res.cookie('session', ...)` and `res.cookie('csrfToken', ...)` in `login` and `googleSignIn` (and `clearSessionCookies`) without a `domain` attribute.
+  - In production, the web app runs on the apex domain (`FRONTEND_URL`) while the API runs on an `api.` subdomain (`API_PUBLIC_URL`), making `csrfToken` a host-only cookie scoped to the API subdomain.
+  - `apps/web/src/lib/api/client.ts` (`getCookie('csrfToken')`) reads `document.cookie` on the frontend origin and sets the `x-csrf-token` header on `POST`/`PUT`/`PATCH`/`DELETE` requests. Because frontend JS cannot read a host-only cookie set by the API subdomain, no `x-csrf-token` header was sent and `AuthGuard` (`apps/api/src/modules/auth/guards/auth.guard.ts`) threw `403 CSRF token mismatch` on logout and provider OAuth connects (including fresh incognito), while public auth routes and `GET /api/v1/auth/me` continued working. Local development worked because web and API share `localhost`.
+- **Exact Files Changed**:
+  - `apps/api/src/config/cookie-domain.ts`: Added `resolveCookieDomain(frontendUrlEnv, apiPublicUrlEnv)` deriving the longest common domain label suffix from `FRONTEND_URL` and `API_PUBLIC_URL` when both resolve to distinct non-local hosts (e.g. apex + `api.` subdomain -> shared registrable domain), while returning `undefined` (omitting `Domain` for host-only cookies) on `localhost`, `*.localhost`, loopback/IP hosts, identical frontend/API hostnames (same-origin ingress), unrelated domains, 2-label ccTLD public suffixes (`co.uk`, etc.), or missing/invalid URLs.
+  - `apps/api/src/modules/auth/auth.controller.ts`: Added `getBaseCookieOptions` and `setSessionCookies` used by `login` and `googleSignIn`, and updated `clearSessionCookies` (`logout`, `revokeAllSessions`, `revokeSession`) to apply the exact same resolved `domain` (omitted when `undefined`) while keeping `httpOnly: false` on `csrfToken`, `httpOnly: true` on `session`, `sameSite: 'lax'`, `secure: Boolean(req.secure)`, and `maxAge` 7 days unchanged; also clears legacy host-only `session`/`csrfToken` cookies when issuing or clearing shared-domain cookies so returning browsers do not send stale host-only values ahead of the shared-domain cookies. No changes to PR #110's trust-proxy fix.
+  - `apps/api/src/modules/auth/auth.controller.spec.ts`: Added 6 unit tests covering `login`, `googleSignIn`, `clearSessionCookies` (`logout`, `revokeAllSessions`, `revokeSession`), legacy host-only cookie purge during `login`, localhost `domain` omission, and regular email `signup` (still zero cookies).
+  - `apps/api/src/config/cookie-domain.spec.ts`: Added 6 unit tests for `resolveCookieDomain` and 5 `NestFactory.create<NestExpressApplication>` + `configureApp` + `AuthController` + `OAuthController` integration tests (red-on-base, green-with-fix) proving missing readable `csrfToken` causes `403 CSRF token mismatch` on `/api/v1/auth/logout` and `/api/v1/workspaces/:workspaceId/oauth/linkedin/connect`, while shared `Domain` enables frontend readability, `200` logout with matching `Domain` clear headers, `201` LinkedIn connect URL generation, `googleSignIn` shared-domain issuance, and `Domain` omission on `localhost` and same-origin production ingress.
+  - `IMPLEMENTATION_STATUS.md`: Added this §98 record.
+- **Verification Commands & Outputs (observed locally on code commit `7117f75a2b0042aa2330a9acf752b72876701827`)**:
+  - Red-on-base (prior to fix): `auth.controller.spec.ts` failed `3` production-domain assertions (`domain: 'example.com'` missing) and `cookie-domain.spec.ts` failed `2` cross-subdomain integration tests (`domain` `undefined` on `login` and `googleSignIn`).
+  - `pnpm --filter @agency-os/api test src/config/cookie-domain.spec.ts src/config/trust-proxy.spec.ts src/config/staging-deployment.spec.ts src/main.spec.ts src/modules/auth/auth.controller.spec.ts src/modules/auth/guards/auth.guard.spec.ts`: exited `0`, **6/6 test files, 124/124 tests PASS** (`cookie-domain.spec.ts` `11/11`, `auth.controller.spec.ts` `50/50`, `auth.guard.spec.ts` `11/11`, `trust-proxy.spec.ts` `21/21`, `staging-deployment.spec.ts` `25/25`, `main.spec.ts` `6/6`).
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 357/357 tests PASS**.
+  - `pnpm turbo run lint`: exited `0`, **9/9 tasks successful (`0` errors)**.
+  - `pnpm turbo run typecheck`: exited `0`, **10/10 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+  - Full CI (`Tests`, `API E2E Tests`, `Code Quality (Lint & Typecheck)`, `Application Builds`, `Docker Build & Smoke Test`, `GitGuardian Security Checks`) pending on PR push.
+- **Release Gate & Post-Merge Verification**:
+  - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
+  - After merge + redeploy, verify in a normal browser: login, then logout returns `200` (not `403`), then LinkedIn connect returns a redirect (not `403`).
