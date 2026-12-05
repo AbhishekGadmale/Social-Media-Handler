@@ -72,23 +72,36 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
     options: RequestInit,
     timeoutMs: number = 10000,
   ): Promise<Response> {
-    const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetch(url, {
-        ...options,
-        signal: controller.signal as any,
-      });
-      clearTimeout(id);
-      return response;
-    } catch (err: any) {
-      clearTimeout(id);
-      throw new ProviderApiError(
-        "Network error during Meta API request: " +
-          this.sanitizeErrorMessage(err.message),
-        0,
-      );
+    const method = (options?.method ?? "GET").toUpperCase();
+    const maxAttempts = method === "GET" ? 3 : 1;
+    const retryDelaysMs = [500, 1000];
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const id = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, {
+          ...options,
+          signal: controller.signal as any,
+        });
+        clearTimeout(id);
+        return response;
+      } catch (err: any) {
+        clearTimeout(id);
+        lastError = err;
+        if (attempt < maxAttempts) {
+          const delayMs = retryDelaysMs[attempt - 1] ?? 1000;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
     }
+
+    throw new ProviderApiError(
+      "Network error during Meta API request: " +
+        this.sanitizeErrorMessage((lastError as Error)?.message),
+      0,
+    );
   }
 
   getAuthorizationUrl(input: AuthUrlInput): string {

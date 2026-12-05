@@ -217,9 +217,23 @@ describe("Instagram Carousel Publishing", () => {
         pendingChildrenIndices: [],
       };
 
-      mockFetch.mockRejectedValueOnce(new Error("Network Down"));
+      vi.useFakeTimers();
+      try {
+        mockFetch
+          .mockRejectedValueOnce(new Error("Network Down"))
+          .mockRejectedValueOnce(new Error("Network Down"))
+          .mockRejectedValueOnce(new Error("Network Down"));
 
-      await expect(provider.checkStatus!(credentials, undefined, { providerState: state })).rejects.toThrow();
+        const expectation = expect(
+          provider.checkStatus!(credentials, undefined, { providerState: state }),
+        ).rejects.toThrow("Network error during Meta API request: Network Down");
+
+        await vi.advanceTimersByTimeAsync(1500);
+        await expectation;
+        expect(mockFetch).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
