@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MetaProvider } from './meta.provider';
 import { ProviderApiError } from '../core/errors/index';
 
@@ -545,6 +545,200 @@ describe('MetaProvider OAuth', () => {
     it('gracefully no-ops if accessToken is missing', async () => {
       await provider.revokeToken({ accessToken: '', scopes: [] });
       expect(global.fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('fetchWithTimeout GET retry', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('retries GET requests up to 3 attempts (500ms, 1000ms backoff) and succeeds on 3rd attempt', async () => {
+      vi.useFakeTimers();
+
+      (global.fetch as any)
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: [{ id: 'page1', name: 'Page 1', access_token: 'tok1' }],
+          }),
+        });
+
+      const promise = provider.getProfiles({
+        accessToken: 'long_token',
+        scopes: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const profiles = await promise;
+
+      expect(global.fetch).toHaveBeenCalledTimes(3);
+      expect(profiles).toHaveLength(1);
+      expect(profiles[0].profile.id).toBe('page1');
+    });
+
+    it('treats absent options.method as GET and retries on network failure', async () => {
+      vi.useFakeTimers();
+      const mockResponse = { ok: true, status: 200 };
+
+      (global.fetch as any)
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(mockResponse);
+
+      const promise = (provider as any).fetchWithTimeout(
+        'https://graph.facebook.com/v20.0/me',
+        {},
+      );
+
+      await vi.advanceTimersByTimeAsync(1500);
+      const response = await promise;
+
+      expect(global.fetch).toHaveBeenCalledTimes(3);
+      expect(response).toBe(mockResponse);
+    });
+
+    it('throws exact ProviderApiError (message + status 0) after 3 failed GET attempts', async () => {
+      vi.useFakeTimers();
+
+      (global.fetch as any).mockRejectedValue(new TypeError('fetch failed'));
+
+      const promise = provider.getProfiles({
+        accessToken: 'long_token',
+        scopes: [],
+      });
+      const expectation = expect(promise).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ProviderApiError);
+        const apiErr = err as ProviderApiError;
+        expect(apiErr.statusCode).toBe(0);
+        expect(apiErr.message).toBe(
+          'Network error during Meta API request: fetch failed',
+        );
+        return true;
+      });
+
+      await vi.advanceTimersByTimeAsync(1500);
+      await expectation;
+
+      expect(global.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not retry POST requests on network failure (exactly 1 attempt)', async () => {
+      const fbProvider = new MetaProvider('facebook');
+      (global.fetch as any).mockRejectedValue(new TypeError('fetch failed'));
+
+      const result = await fbProvider.publish(
+        { accessToken: 'page_tok' },
+        {
+          attemptId: 'att-1',
+          targetId: 'var-1',
+          workspaceId: 'ws-1',
+          externalAccountId: 'page-1',
+          content: 'Hello',
+          providerOptions: {},
+        },
+        undefined,
+        {
+          onRemotePrepared: vi.fn().mockResolvedValue(undefined),
+          beforeFinalMutation: vi.fn().mockResolvedValue(undefined),
+        },
+      );
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.failureCode).toBe('NETWORK_ERROR');
+      }
+
+      (global.fetch as any).mockClear();
+      await expect(
+        (provider as any).fetchWithTimeout(
+          'https://graph.facebook.com/v20.0/page-1/feed',
+          { method: 'POST' },
+        ),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ProviderApiError);
+        expect((err as ProviderApiError).statusCode).toBe(0);
+        return true;
+      });
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry DELETE requests on network failure (exactly 1 attempt)', async () => {
+      (global.fetch as any).mockRejectedValue(new TypeError('fetch failed'));
+
+      await expect(
+        provider.revokeToken({ accessToken: 'tok_123', scopes: [] }),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ProviderApiError);
+        expect((err as ProviderApiError).statusCode).toBe(0);
+        return true;
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry GET requests when Meta returns an HTTP 4xx response (exactly 1 attempt)', async () => {
+      (global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: { message: 'Invalid OAuth code' } }),
+      });
+
+      await expect(
+        provider.exchangeAuthorizationCode({
+          code: 'bad_code',
+          redirectUri: 'http://localhost/cb',
+        }),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ProviderApiError);
+        expect((err as ProviderApiError).statusCode).toBe(400);
+        return true;
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses a fresh non-aborted AbortSignal on each GET retry attempt', async () => {
+      vi.useFakeTimers();
+
+      const seenSignals: AbortSignal[] = [];
+      (global.fetch as any)
+        .mockImplementationOnce((_url: string, init: RequestInit) => {
+          seenSignals.push(init.signal as AbortSignal);
+          return Promise.reject(new DOMException('Aborted', 'AbortError'));
+        })
+        .mockImplementationOnce((_url: string, init: RequestInit) => {
+          seenSignals.push(init.signal as AbortSignal);
+          return Promise.resolve({ ok: true, status: 200 });
+        });
+
+      const promise = (provider as any).fetchWithTimeout(
+        'https://graph.facebook.com/v20.0/me',
+        { method: 'GET' },
+      );
+
+      await vi.advanceTimersByTimeAsync(500);
+      const response = await promise;
+
+      expect(response).toEqual({ ok: true, status: 200 });
+      expect(seenSignals).toHaveLength(2);
+      expect(seenSignals[0]).not.toBe(seenSignals[1]);
+      expect(seenSignals[1].aborted).toBe(false);
     });
   });
 });
