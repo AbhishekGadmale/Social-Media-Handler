@@ -6847,3 +6847,28 @@ Config-only changes across 3 files with 0 application code modifications (strict
 - **Release Gate & Post-Merge Verification**:
   - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
   - After merge + redeploy, verify in a normal browser: login, then logout returns `200` (not `403`), then LinkedIn connect returns a redirect (not `403`).
+
+---
+
+## 99. Meta Provider GET Fetch Retry on Transient Network Errors (2026-12-05)
+
+- **Branch**: `fix/meta-fetch-retry` (base `main` at `c88ee1246492bb135f835a5cc9b10ef10f038c2c`; code commit `32757f20f6440b304fc953c2b333283656903eea`)
+- **PR head at approval**: `pending independent review` *(awaiting CI and independent review; never label an unapproved or pre-docs SHA as "final head" or "current head")*.
+- **Diagnosed Root Cause**:
+  - `packages/providers/meta/meta.provider.ts` (`fetchWithTimeout`) previously performed a single `fetch` attempt with a `10000ms` `AbortController` timeout and immediately wrapped any thrown network error in `ProviderApiError("Network error during Meta API request: ...", 0)`.
+  - Each Meta OAuth callback executes 3 sequential `GET` requests (short-lived code exchange, long-lived token exchange, and `GET /me/accounts`), and status polling also uses `GET`. Transient network blips (such as IPv6 egress failures where Meta DNS returns both AAAA and A records) failed the entire connect/poll flow on the first blip.
+- **Exact Files Changed**:
+  - `packages/providers/meta/meta.provider.ts`: Updated `fetchWithTimeout` to retry `GET` requests (and calls omitting `options.method`) on thrown network errors up to `3` total attempts (`1` + `2` retries) with `500ms` then `1000ms` backoff and a fresh `10000ms` `AbortController` per attempt, throwing the exact same sanitized `ProviderApiError("Network error during Meta API request: ...", 0)` after exhaustion. Non-`GET` methods (`POST`, `DELETE`) and all HTTP response statuses (`2xx`/`4xx`/`5xx`) remain single-attempt; no call sites, timeouts, scopes, tokens, or other providers modified.
+  - `packages/providers/meta/meta.provider.oauth.spec.ts`: Added `7` unit tests covering `GET` fail-twice-then-succeed with `500ms`/`1000ms` backoff (`3` calls), absent `options.method` treated as `GET` (`3` calls), `GET` exhaustion (`3` calls + exact `ProviderApiError` message and `statusCode: 0`), `POST` network failure on `publish` and `fetchWithTimeout` (`1` call, no retry), `DELETE` network failure on `revokeToken` (`1` call, no retry), HTTP `4xx` response on `exchangeAuthorizationCode` (`1` call, no retry), and fresh non-aborted `AbortSignal` creation per retry attempt.
+  - `packages/providers/meta/meta.provider.carousel.spec.ts`: Updated `checkStatus` transport failure test (previously `mockRejectedValueOnce` expecting single-attempt `GET`) to reject 3 attempts and assert `3` calls and the exact `ProviderApiError` message.
+  - `IMPLEMENTATION_STATUS.md`: Added this §99 record.
+- **Verification Commands & Outputs (observed locally on code commit `32757f20f6440b304fc953c2b333283656903eea`)**:
+  - Red-on-base prior to fix: `pnpm --filter @agency-os/providers test meta/meta.provider.oauth.spec.ts` failed `3` retry tests (`retries GET requests up to 3 attempts`, `treats absent options.method as GET`, `throws exact ProviderApiError after 3 failed GET attempts`).
+  - `pnpm --filter @agency-os/providers test`: exited `0`, **15/15 test files, 257/257 tests PASS** (`meta.provider.oauth.spec.ts` `39/39`, `meta.provider.carousel.spec.ts` `23/23`, `meta.provider.publish.spec.ts` `50/50`, `meta.provider.reels.spec.ts` `14/14`).
+  - `pnpm --filter @agency-os/api test src/modules/oauth/oauth.service.spec.ts src/modules/oauth/oauth.controller.spec.ts`: exited `0`, **2/2 test files, 54/54 tests PASS**.
+  - `pnpm turbo run lint`: exited `0`, **9/9 tasks successful (`0` errors)**.
+  - `pnpm turbo run typecheck`: exited `0`, **10/10 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+  - Local note: `pnpm --filter @agency-os/worker test src/publishing/publishing.worker.spec.ts` failed locally (`25/25`) because PostgreSQL is not running on `localhost:5432`; full CI (`Tests`, `API E2E Tests`, `Code Quality (Lint & Typecheck)`, `Application Builds`, `Docker Build & Smoke Test`, `GitGuardian Security Checks`) pending on PR push.
+- **Release Gate**:
+  - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
