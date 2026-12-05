@@ -110,6 +110,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
 
   worker:
     build:
@@ -142,6 +144,8 @@ services:
         condition: service_healthy
       migration:
         condition: service_completed_successfully
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
 
   web:
     build:
