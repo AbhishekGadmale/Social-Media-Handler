@@ -5,7 +5,7 @@ services:
       - '5432:5432'
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
       POSTGRES_DB: agency_os
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -64,7 +64,7 @@ services:
       context: .
       dockerfile: packages/database/Dockerfile.migration
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/agency_os?schema=public
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/agency_os?schema=public
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,7 +76,7 @@ services:
     ports:
       - '3001:3001'
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/agency_os?schema=public
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/agency_os?schema=public
       REDIS_URL: redis://redis:6379
       SESSION_SECRET: development-secret-1234
       ENCRYPTION_KEY: 00000000000000000000000000000000
@@ -118,7 +118,7 @@ services:
       context: .
       dockerfile: apps/worker/Dockerfile
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/agency_os?schema=public
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/agency_os?schema=public
       REDIS_URL: redis://redis:6379
       SESSION_SECRET: development-secret-1234
       ENCRYPTION_KEY: 00000000000000000000000000000000
