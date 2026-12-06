@@ -1384,6 +1384,9 @@ describe('Publishing Worker (e2e)', () => {
       const adapter = moduleRef
         .get(ProviderRegistry)
         .getPublishingAdapter('LINKEDIN');
+      const credSpy = jest
+        .spyOn(tokenService, 'getExecutionCredentials')
+        .mockResolvedValue({ accessToken: 'test-token' });
       const publishSpy = jest.spyOn(adapter, 'publish').mockResolvedValue({
         success: false,
         failureCategory: 'TRANSIENT',
@@ -1472,6 +1475,7 @@ describe('Publishing Worker (e2e)', () => {
         );
       } finally {
         publishSpy.mockRestore();
+        credSpy.mockRestore();
       }
     });
 
@@ -1479,75 +1483,82 @@ describe('Publishing Worker (e2e)', () => {
       const adapter = moduleRef
         .get(ProviderRegistry)
         .getPublishingAdapter('LINKEDIN');
+      const credSpy = jest
+        .spyOn(tokenService, 'getExecutionCredentials')
+        .mockResolvedValue({ accessToken: 'test-token' });
 
-      for (const failureCategory of [
-        'VALIDATION',
-        'PERMANENT',
-        'AUTH_REQUIRED',
-      ] as const) {
+      try {
+        for (const failureCategory of [
+          'VALIDATION',
+          'PERMANENT',
+          'AUTH_REQUIRED',
+        ] as const) {
+          mockQueue.add.mockClear();
+          const { variantId, wsId } = await createFixture(
+            PostStatus.QUEUED,
+            `non-retry-${failureCategory}`,
+          );
+          const spy = jest.spyOn(adapter, 'publish').mockResolvedValueOnce({
+            success: false,
+            failureCategory,
+            failureCode: `CODE_${failureCategory}`,
+            message: 'Non-retryable',
+          });
+
+          await processor.process({
+            id: `job-${failureCategory}`,
+            data: {
+              workspaceId: wsId,
+              publicationId: variantId,
+              dispatchVersion: 1,
+            },
+          } as any);
+          spy.mockRestore();
+
+          const updated = await prisma.postPlatformVariant.findUniqueOrThrow({
+            where: { id: variantId },
+          });
+          expect(updated.status).toBe(PostStatus.FAILED);
+          expect(mockQueue.add).not.toHaveBeenCalled();
+        }
+
+        // Post-checkpoint TRANSIENT -> AMBIGUOUS (UNKNOWN) with zero retries
         mockQueue.add.mockClear();
         const { variantId, wsId } = await createFixture(
           PostStatus.QUEUED,
-          `non-retry-${failureCategory}`,
+          'post-checkpoint-transient',
         );
-        const spy = jest.spyOn(adapter, 'publish').mockResolvedValueOnce({
-          success: false,
-          failureCategory,
-          failureCode: `CODE_${failureCategory}`,
-          message: 'Non-retryable',
-        });
+        const checkpointSpy = jest
+          .spyOn(adapter, 'publish')
+          .mockImplementationOnce(async (_c, _i, _s, ctx: any) => {
+            await ctx.beforeFinalMutation();
+            return {
+              success: false,
+              failureCategory: 'TRANSIENT',
+              failureCode: 'NETWORK_ERROR',
+              message: 'Dropped after PUBLISH_REQUESTED',
+            };
+          });
 
         await processor.process({
-          id: `job-${failureCategory}`,
+          id: 'job-post-checkpoint-transient',
           data: {
             workspaceId: wsId,
             publicationId: variantId,
             dispatchVersion: 1,
           },
         } as any);
-        spy.mockRestore();
+        checkpointSpy.mockRestore();
 
-        const updated = await prisma.postPlatformVariant.findUniqueOrThrow({
-          where: { id: variantId },
-        });
-        expect(updated.status).toBe(PostStatus.FAILED);
+        const afterPostCheckpoint =
+          await prisma.postPlatformVariant.findUniqueOrThrow({
+            where: { id: variantId },
+          });
+        expect(afterPostCheckpoint.status).toBe(PostStatus.UNKNOWN);
         expect(mockQueue.add).not.toHaveBeenCalled();
+      } finally {
+        credSpy.mockRestore();
       }
-
-      // Post-checkpoint TRANSIENT -> AMBIGUOUS (UNKNOWN) with zero retries
-      mockQueue.add.mockClear();
-      const { variantId, wsId } = await createFixture(
-        PostStatus.QUEUED,
-        'post-checkpoint-transient',
-      );
-      const checkpointSpy = jest
-        .spyOn(adapter, 'publish')
-        .mockImplementationOnce(async (_c, _i, _s, ctx: any) => {
-          await ctx.beforeFinalMutation();
-          return {
-            success: false,
-            failureCategory: 'TRANSIENT',
-            failureCode: 'NETWORK_ERROR',
-            message: 'Dropped after PUBLISH_REQUESTED',
-          };
-        });
-
-      await processor.process({
-        id: 'job-post-checkpoint-transient',
-        data: {
-          workspaceId: wsId,
-          publicationId: variantId,
-          dispatchVersion: 1,
-        },
-      } as any);
-      checkpointSpy.mockRestore();
-
-      const afterPostCheckpoint =
-        await prisma.postPlatformVariant.findUniqueOrThrow({
-          where: { id: variantId },
-        });
-      expect(afterPostCheckpoint.status).toBe(PostStatus.UNKNOWN);
-      expect(mockQueue.add).not.toHaveBeenCalled();
     });
   });
 });
