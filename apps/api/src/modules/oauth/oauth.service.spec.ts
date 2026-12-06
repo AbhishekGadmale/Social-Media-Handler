@@ -901,6 +901,7 @@ describe('OAuthService', () => {
           'pages_manage_posts',
           'instagram_basic',
           'instagram_content_publish',
+          'business_management',
         ]);
       } finally {
         if (prevMetaId === undefined) delete process.env.META_CLIENT_ID;

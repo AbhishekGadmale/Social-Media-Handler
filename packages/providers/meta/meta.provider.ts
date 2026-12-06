@@ -111,6 +111,7 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
       "pages_manage_posts",
       "instagram_basic",
       "instagram_content_publish",
+      "business_management",
     ].join(",");
 
     const clientId = process.env.META_CLIENT_ID;
@@ -199,6 +200,7 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
         "pages_manage_posts",
         "instagram_basic",
         "instagram_content_publish",
+        "business_management",
       ],
     };
   }

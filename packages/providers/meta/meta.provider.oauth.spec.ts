@@ -24,7 +24,7 @@ describe('MetaProvider OAuth', () => {
       expect(url).toContain('client_id=test_client');
       expect(url).toContain('redirect_uri=http%3A%2F%2Flocalhost%2Fcallback');
       expect(url).toContain('state=my_state');
-      expect(url).toContain('scope=pages_show_list%2Cpages_read_engagement%2Cpages_manage_posts%2Cinstagram_basic%2Cinstagram_content_publish');
+      expect(url).toContain('scope=pages_show_list%2Cpages_read_engagement%2Cpages_manage_posts%2Cinstagram_basic%2Cinstagram_content_publish%2Cbusiness_management');
       expect(url).toContain('response_type=code');
       // Secret never appears
       expect(url).not.toContain('test_secret');
