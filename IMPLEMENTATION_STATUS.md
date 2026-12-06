@@ -6903,3 +6903,28 @@ Config-only changes across 3 files with 0 application code modifications (strict
 - **Dashboard & Post-Merge Prerequisite**:
   - Owner must add `business_management` to the app's `"Manage everything on your Page"` use case in the Meta dashboard before reconnecting Instagram (`INSTAGRAM` becomes `ACTIVE` after fresh OAuth; existing Facebook connection does not need reconnecting).
   - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
+
+---
+
+## 101. Parameterise DATABASE_URL and POSTGRES_PASSWORD in docker-compose.yml (2026-12-06)
+
+- **Branch**: `fix/parameterise-database-url` (base `main` SHA `1588ddabff8cfb6245e3809564a6e9df48b9ee3e`; code commit `e496a637e6d6a2e64d00ef67b5faa16b32c30ea6`)
+- **PR head at approval**: pending independent review
+- **Root Cause**:
+  - `docker-compose.yml` hard-coded literal `POSTGRES_PASSWORD: password` (`line 8`) and literal `DATABASE_URL: postgresql://postgres:password@postgres:5432/agency_os?schema=public` across `migration` (`line 67`), `api` (`line 79`), and `worker` (`line 121`).
+  - Whenever PostgreSQL was initialised with a non-default `POSTGRES_PASSWORD` (as on the 2026-12-04 VPS deploy), running from the repo without the git-ignored override caused `migration` to exit `1` with `P1000: Authentication failed against database server at postgres`.
+- **Files Changed**:
+  - `docker-compose.yml` (`+4/-4` lines):
+    - `postgres` (`line 8`): `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}`
+    - `migration` (`line 67`), `api` (`line 79`), `worker` (`line 121`): `DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/agency_os?schema=public`
+    - Preserves local dev defaults when `POSTGRES_PASSWORD` is unset using PR #110's `${VAR:-default}` style, and shares the same `${POSTGRES_PASSWORD}` variable used by `.env.example` (already documented at line `47`), `docker-compose.staging.yml`, and the VPS override. No changes to other services, ports, `sysctls` (PR #112), `TRUST_PROXY` (PR #110), CSRF cookie domain (PR #111), or `ALLOW_INSECURE_HTTP_AUTH`.
+  - `IMPLEMENTATION_STATUS.md`: Added this §101 record.
+- **Verification Outputs**:
+  - `docker compose config` (without `--env-file`, `POSTGRES_PASSWORD` unset, `TOKEN_ENCRYPTION_KEY` set in env): exited `0`; `postgres.environment.POSTGRES_PASSWORD` resolved to `password` and `migration`/`api`/`worker` `DATABASE_URL` resolved to `postgresql://postgres:password@postgres:5432/agency_os?schema=public`.
+  - `docker compose --env-file sample-compose.env config` (`POSTGRES_PASSWORD=sample_compose_secret_987`): exited `0`; `POSTGRES_PASSWORD` resolved to `sample_compose_secret_987` and all 3 `DATABASE_URL` lines resolved to `postgresql://postgres:sample_compose_secret_987@postgres:5432/agency_os?schema=public` (zero literal `password` remaining).
+  - `pnpm --filter @agency-os/database test src/crypto/encryption.spec.ts`: exited `0`, **1/1 test file, 17/17 tests PASS**.
+  - `pnpm --filter @agency-os/api test src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 25/25 tests PASS** (`docker daemon not accessible` skipped container `nginx -t`; compose config assertions passed).
+  - `pnpm turbo run lint typecheck build`: exited `0`, **18/18 tasks successful (`0` errors)**.
+  - Local `docker compose up` was not run because Docker Desktop daemon (`npipe:////./pipe/dockerDesktopLinuxEngine`) is not running locally; CI `Docker Build & Smoke Test` exercises the live compose stack (`migration` + `api` `/api/health/ready`) on PR push.
+- **Release Gate**:
+  - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
