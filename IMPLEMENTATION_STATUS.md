@@ -6928,3 +6928,42 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - Local `docker compose up` was not run because Docker Desktop daemon (`npipe:////./pipe/dockerDesktopLinuxEngine`) is not running locally; CI `Docker Build & Smoke Test` exercises the live compose stack (`migration` + `api` `/api/health/ready`) on PR push.
 - **Release Gate**:
   - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
+
+## 102 — Fix Instagram Image Publish (Auto-Crop, Transient Retry, Failure Reasons & Worker R2 Env)
+
+- **Branch / Base / Commit**:
+  - Branch: `fix/instagram-image-publish`
+  - Base `main`: `1ec87f162b93c69d42bbba4fe9de0e3434c6ecda`
+  - Code commit: `b5c75c3ce912c9a582dc9133da1e3b418995f1e5`
+  - Status: **pending independent review**
+- **Root Causes Addressed**:
+  1. **Instagram aspect-ratio rejections on portrait/landscape & EXIF-rotated photos**: `MetaProvider.publishInstagramImage` rejected valid high-res portrait photos (e.g., `2680x3573` ratio `0.75` or EXIF orientation-6 `3:4` photos) with `IMAGE_ASPECT_RATIO_UNSUPPORTED` instead of auto-cropping to Instagram's `[0.8, 1.91]` window.
+  2. **Single-attempt publish failure on transient Meta network drops**: Transient `TRANSIENT` errors (e.g., dropped Meta HTTP call mid-publish) immediately failed `PublicationAttempt` without retrying. In addition, `publishing.processor.ts` initialized `currentSourcePhase` on `isContinuation` to `'PROCESSING_REMOTE'` instead of reading `variant.executionMetadata.phase`, which broke retries starting in `'INITIATED'`.
+  3. **Opaque `"Publishing failed"` UI state**: `getPostById` did not expose attempt failure details, and `[postId]/page.tsx` only rendered `"Publishing failed"` with no plain-language reason.
+  4. **Missing R2 storage credentials on `worker` service in repo**: `docker-compose.yml` omitted `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET`, `OBJECT_STORAGE_ACCESS_KEY_ID`, and `OBJECT_STORAGE_SECRET_ACCESS_KEY` on `worker`.
+- **Changes Made**:
+  - **Part 1 — EXIF Orientation & Auto-Crop for Single Instagram Images**:
+    - `packages/providers/package.json` & `pnpm-lock.yaml`: added `sharp` (`^0.35.6`).
+    - `packages/providers/core/interfaces/IMediaContentSource.ts` & `packages/providers/storage/interfaces/IObjectStorage.ts`: added optional `putObject?(storageKey: string, body: Buffer, contentType: string): Promise<void>`.
+    - `packages/providers/storage/s3.storage.ts`: implemented `putObject` via `PutObjectCommand`.
+    - `packages/providers/meta/meta.provider.ts`: updated `publishInstagramImage` (plus `prepareInstagramImageKey` / `uploadDerivedInstagramJpeg`) to read header geometry via `sizeOf`. In-range and square images (`0.8 <= ratio <= 1.91`) are untouched (no re-encode or upload). Out-of-range images are buffered, EXIF-rotated with `sharp(buf).rotate()`, and center-cropped (`4:5` with height `Math.floor((orientedWidth * 5) / 4)` when ratio `< 0.8`; `1.91:1` with width `Math.floor((orientedHeight * 191) / 100)` when ratio `> 1.91`). Rejects with `VALIDATION` / `IMAGE_ASPECT_RATIO_UNSUPPORTED` (naming `actualRatio.toFixed(2)` and `320px`) only when `Math.min(cropWidth, cropHeight) < 320`. Uploads JPEG to `<baseKey>/derived/crop-<label>.jpg` (`TRANSIENT` / `DERIVED_MEDIA_UPLOAD_FAILED` on upload error) and signs the derived key without mutating `MediaAsset`, `PostMedia`, or the original object.
+    - Scope boundary: carousel and video (`REELS`) paths were left untouched (`REELS`/video auto-crop/transcoding remains a separate follow-up).
+  - **Part 2 — Bounded `TRANSIENT` Publish Retry**:
+    - `packages/shared/src/queue/queue.types.ts`: added `transientRetryCount?: number` to `PublishJobData`.
+    - `apps/worker/src/publishing/publishing.processor.ts`: injected `@Optional() @InjectQueue('publish') private readonly publishQueue?: Queue`; configured `MAX_PUBLISH_ATTEMPTS = 3` and `TRANSIENT_RETRY_DELAYS_MS = [30_000, 120_000]` (`30s`, then `2m`); fixed `currentSourcePhase` initialization from `safeParseExecutionMetadata(variant.executionMetadata).data.phase`; implemented `scheduleTransientRetry` (atomic `dispatchVersion` increment via CAS, marks current `PublicationAttempt` `FAILED`/`TRANSIENT`, enqueues delayed job `publication-<id>-v<nextDispatchVersion>` with `attempts: 1`, falls back to `handleFailure` if enqueue fails). Never retries `VALIDATION`, `PERMANENT`, `AUTH_REQUIRED`, `RATE_LIMITED`, `UNKNOWN_RESULT`, post-checkpoint `PUBLISH_REQUESTED`, or `processDelete`.
+  - **Part 3 — Failure Code-to-Message Mapping & UI Display**:
+    - `packages/shared/src/publishing/failure-reasons.ts` & `packages/shared/index.ts`: added `getPublicationFailureReason` + `PublicationFailureReasonInput` mapping known `failureCode` values and `failureCategory` fallbacks to safe user-facing messages (fallback: `"Please check your settings and try again."`).
+    - `apps/api/src/modules/publishing/services/publishing-application.service.ts`: updated `getPostById` to load latest `PublicationAttempt` (`orderBy: { attemptNumber: 'desc' }, take: 1`), populate `failureCategory`, `failureCode`, and `failureReason` when `variant.status === PostStatus.FAILED` (else `null`), and omit raw `attempts` / `providerResponse`.
+    - `apps/web/package.json`, `apps/web/src/lib/query/publishing.ts`, `apps/web/src/app/[workspaceId]/publishing/[postId]/page.tsx`: added `@agency-os/shared`, extended variant response typing, and rendered `{variant.failureReason || getPublicationFailureReason(...)}` inside the `"Publishing failed"` alert banner without exposing provider internals, tokens, or stack traces.
+  - **Part B — Worker R2 Credentials in Compose**:
+    - `docker-compose.yml`: added un-defaulted `${OBJECT_STORAGE_REGION}`, `${OBJECT_STORAGE_BUCKET}`, `${OBJECT_STORAGE_ACCESS_KEY_ID}`, and `${OBJECT_STORAGE_SECRET_ACCESS_KEY}` to `worker.environment` (lines `141-144`).
+- **Verification & Test Coverage**:
+  - `pnpm --filter @agency-os/providers test`: exited `0`, **15/15 test files, 263/263 tests PASS** (`meta/meta.provider.publish.spec.ts` `55/55`, `storage/s3.storage.spec.ts` `2/2`, including real-`sharp` tests for `3:4` portrait -> `4:5`, `2:1` landscape -> `1.91:1`, `1:1` untouched with zero `putObject`, EXIF orientation `6`, `< 320px` short-side rejection, and `DERIVED_MEDIA_UPLOAD_FAILED`).
+  - `pnpm --filter @agency-os/worker test src/publishing/publishing.processor.retry.spec.ts src/publishing/meta.reels.storage.integration.spec.ts src/publishing/publishing.module.spec.ts src/publishing/linkedin.storage.integration.spec.ts src/publishing/youtube.storage.integration.spec.ts`: exited `0`, **5/5 test files, 43/43 tests PASS** (mocked Prisma/BullMQ unit suite verifying `30s`/`2m` delays, 3-attempt bound, stale `dispatchVersion` fencing, Retry 2 -> `PUBLISHED`, non-retryable categories, and post-checkpoint `UNKNOWN`).
+  - `pnpm --filter @agency-os/api test src/modules/publishing/services/publishing-application.service.spec.ts src/modules/publishing/publishing-client-scoping.spec.ts src/modules/publishing/controllers/posts.controller.spec.ts`: exited `0`, **3/3 test files, 99/99 tests PASS** (`81/81`, `10/10`, `8/8`).
+  - `pnpm --filter @agency-os/api test src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 25/25 tests PASS** (Docker daemon not accessible locally; skipped runtime `nginx -t` container test).
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 358/358 tests PASS** (`[postId]/page.spec.tsx` `54/54`).
+  - `pnpm turbo run lint`: exited `0`, **9/9 tasks successful (`0` errors)**; `pnpm turbo run typecheck`: exited `0`, **10/10 tasks successful**; `pnpm turbo run build`: exited `0`, **7/7 tasks successful**; `docker compose config`: exited `0` showing all 4 `OBJECT_STORAGE_*` vars under `worker`.
+  - Not run locally: Postgres E2E `apps/worker/src/publishing/publishing.worker.spec.ts` (`localhost:5432` Postgres not running locally) and `docker compose up` (Docker Desktop daemon not running locally); both run in GitHub Actions CI (`Tests` and `Docker Build & Smoke Test`, which also validates `sharp` on `node:20-alpine`).
+- **Release Gate**:
+  - Do NOT merge until 6/6 CI is green on PR head and independent review approves.
