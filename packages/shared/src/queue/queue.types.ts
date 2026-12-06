@@ -11,6 +11,7 @@ export interface PublishJobData {
   dispatchVersion: number;
   correlationId?: string;
   operationId?: string;
+  transientRetryCount?: number;
 }
 
 export interface PublishDeleteJobData {

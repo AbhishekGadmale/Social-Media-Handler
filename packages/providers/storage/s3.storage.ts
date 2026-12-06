@@ -71,6 +71,16 @@ export class S3ObjectStorage implements IObjectStorage, IMediaContentSource {
     return getSignedUrl(this.publicClient, command, { expiresIn: ttlSeconds });
   }
 
+  async putObject(storageKey: string, body: Buffer, contentType: string): Promise<void> {
+    const command = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: storageKey,
+      Body: body,
+      ContentType: contentType,
+    });
+    await this.client.send(command);
+  }
+
   async headObject(storageKey: string): Promise<ObjectMetadata> {
     try {
       const command = new HeadObjectCommand({

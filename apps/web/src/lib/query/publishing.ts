@@ -29,6 +29,9 @@ export interface PostPlatformVariant {
   providerOptions: Record<string, unknown> | null;
   scheduledAt: string | null;
   publishedAt: string | null;
+  failureCategory?: string | null;
+  failureCode?: string | null;
+  failureReason?: string | null;
   socialAccount?: {
     id: string;
     name: string;

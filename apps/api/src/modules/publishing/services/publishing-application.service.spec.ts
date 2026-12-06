@@ -1618,5 +1618,145 @@ describe('PublishingApplicationService - Audit Logging Coverage', () => {
         );
       });
     });
+
+    describe('getPostById failure reason enrichment', () => {
+      it('includes latest attempt failureCategory, failureCode, and mapped failureReason without exposing raw attempts/providerResponse', async () => {
+        repoMock.posts.findById.mockResolvedValueOnce({
+          id: postId,
+          workspaceId,
+          content: 'IG post',
+          media: [],
+          variants: [
+            {
+              id: 'var-ig',
+              postId,
+              status: PostStatus.FAILED,
+              socialAccount: {
+                id: 'acc-ig',
+                provider: 'INSTAGRAM',
+                name: 'IG',
+              },
+              attempts: [
+                {
+                  attemptNumber: 3,
+                  status: 'FAILED',
+                  failureCategory: 'TRANSIENT',
+                  failureCode: 'NETWORK_ERROR',
+                  providerResponse: {
+                    safeErrorCode: 'ETIMEDOUT',
+                    secretLeak: 'token_xyz',
+                  },
+                },
+              ],
+            },
+            {
+              id: 'var-fb',
+              postId,
+              status: PostStatus.PUBLISHED,
+              socialAccount: { id: 'acc-fb', provider: 'FACEBOOK', name: 'FB' },
+              attempts: [
+                {
+                  attemptNumber: 1,
+                  status: 'SUCCESS',
+                  failureCategory: null,
+                  failureCode: null,
+                },
+              ],
+            },
+          ],
+        });
+
+        const result = await service.getPostById(workspaceId, postId);
+
+        expect(repoMock.posts.findById).toHaveBeenCalledWith(
+          postId,
+          expect.objectContaining({
+            include: expect.objectContaining({
+              variants: expect.objectContaining({
+                include: expect.objectContaining({
+                  attempts: {
+                    orderBy: { attemptNumber: 'desc' },
+                    take: 1,
+                  },
+                }),
+              }),
+            }),
+          }),
+        );
+
+        expect(result.variants[0]).toMatchObject({
+          id: 'var-ig',
+          failureCategory: 'TRANSIENT',
+          failureCode: 'NETWORK_ERROR',
+          failureReason:
+            'The connection to Instagram dropped — please try again.',
+        });
+        expect(result.variants[0].attempts).toBeUndefined();
+        expect(JSON.stringify(result)).not.toContain('token_xyz');
+
+        expect(result.variants[1]).toMatchObject({
+          id: 'var-fb',
+          failureCategory: null,
+          failureCode: null,
+          failureReason: null,
+        });
+      });
+
+      it('maps unknown failureCode cleanly via generic fallback without leaking raw internals', async () => {
+        repoMock.posts.findById.mockResolvedValueOnce({
+          id: postId,
+          workspaceId,
+          content: 'IG post',
+          media: [],
+          variants: [
+            {
+              id: 'var-unknown',
+              postId,
+              status: PostStatus.FAILED,
+              socialAccount: {
+                id: 'acc-ig',
+                provider: 'INSTAGRAM',
+                name: 'IG',
+              },
+              attempts: [
+                {
+                  attemptNumber: 1,
+                  status: 'FAILED',
+                  failureCategory: 'VALIDATION',
+                  failureCode: 'IMAGE_ASPECT_RATIO_UNSUPPORTED',
+                },
+              ],
+            },
+            {
+              id: 'var-fallback',
+              postId,
+              status: PostStatus.FAILED,
+              socialAccount: {
+                id: 'acc-ig',
+                provider: 'INSTAGRAM',
+                name: 'IG',
+              },
+              attempts: [
+                {
+                  attemptNumber: 1,
+                  status: 'FAILED',
+                  failureCategory: null,
+                  failureCode: 'SOME_UNEXPECTED_INTERNAL_CODE',
+                },
+              ],
+            },
+          ],
+        });
+
+        const result = await service.getPostById(workspaceId, postId);
+
+        expect(result.variants[0].failureReason).toBe(
+          "This image doesn't meet Instagram's format requirements — Instagram needs 4:5 to 1.91:1 with at least 320px on the short side.",
+        );
+        expect(result.variants[1].failureReason).toBe(
+          'Please check your settings and try again.',
+        );
+      });
+    });
   });
 });

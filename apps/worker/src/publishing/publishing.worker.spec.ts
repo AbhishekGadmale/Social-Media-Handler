@@ -1375,5 +1375,179 @@ describe('Publishing Worker (e2e)', () => {
         getCredSpy.mockRestore();
       }
     });
+
+    it('retries TRANSIENT failures with 30s then 2m backoff up to 3 total attempts and stops without duplicate publish', async () => {
+      const { variantId, wsId } = await createFixture(
+        PostStatus.QUEUED,
+        'transient retry test',
+      );
+      const adapter = moduleRef
+        .get(ProviderRegistry)
+        .getPublishingAdapter('LINKEDIN');
+      const publishSpy = jest.spyOn(adapter, 'publish').mockResolvedValue({
+        success: false,
+        failureCategory: 'TRANSIENT',
+        failureCode: 'NETWORK_ERROR',
+        message: 'Connection dropped',
+      });
+
+      try {
+        // Attempt 1 -> schedules attempt 2 after 30s
+        await processor.process({
+          id: 'job-tr-1',
+          data: {
+            workspaceId: wsId,
+            publicationId: variantId,
+            dispatchVersion: 1,
+          },
+        } as any);
+
+        const after1 = await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+        expect(after1.status).toBe(PostStatus.PUBLISHING);
+        expect(after1.dispatchVersion).toBe(3);
+        expect(mockQueue.add).toHaveBeenCalledTimes(1);
+        expect(mockQueue.add.mock.calls[0][1]).toMatchObject({
+          publicationId: variantId,
+          dispatchVersion: 3,
+          transientRetryCount: 1,
+        });
+        expect(mockQueue.add.mock.calls[0][2]).toMatchObject({
+          delay: 30_000,
+          attempts: 1,
+        });
+
+        // Stale dispatchVersion job must NO-OP without invoking provider
+        const prevPublishCalls = publishSpy.mock.calls.length;
+        await processor.process({
+          id: 'job-tr-stale',
+          data: {
+            workspaceId: wsId,
+            publicationId: variantId,
+            dispatchVersion: 1,
+          },
+        } as any);
+        expect(publishSpy).toHaveBeenCalledTimes(prevPublishCalls);
+
+        // Attempt 2 -> schedules attempt 3 after 2m (120_000ms)
+        await processor.process({
+          id: 'job-tr-2',
+          data: mockQueue.add.mock.calls[0][1],
+        } as any);
+
+        const after2 = await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+        expect(after2.status).toBe(PostStatus.PUBLISHING);
+        expect(after2.dispatchVersion).toBe(4);
+        expect(mockQueue.add).toHaveBeenCalledTimes(2);
+        expect(mockQueue.add.mock.calls[1][1]).toMatchObject({
+          dispatchVersion: 4,
+          transientRetryCount: 2,
+        });
+        expect(mockQueue.add.mock.calls[1][2]).toMatchObject({
+          delay: 120_000,
+          attempts: 1,
+        });
+
+        // Attempt 3 -> bounded limit reached -> fails terminally without enqueueing attempt 4
+        await processor.process({
+          id: 'job-tr-3',
+          data: mockQueue.add.mock.calls[1][1],
+        } as any);
+
+        const after3 = await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+        expect(after3.status).toBe(PostStatus.FAILED);
+        expect(mockQueue.add).toHaveBeenCalledTimes(2);
+        const attempts = await prisma.publicationAttempt.findMany({
+          where: { variantId },
+          orderBy: { attemptNumber: 'asc' },
+        });
+        expect(attempts).toHaveLength(3);
+        expect(attempts.every((a) => a.failureCategory === 'TRANSIENT')).toBe(
+          true,
+        );
+      } finally {
+        publishSpy.mockRestore();
+      }
+    });
+
+    it('does not retry VALIDATION, PERMANENT, AUTH_REQUIRED, or post-checkpoint TRANSIENT failures', async () => {
+      const adapter = moduleRef
+        .get(ProviderRegistry)
+        .getPublishingAdapter('LINKEDIN');
+
+      for (const failureCategory of [
+        'VALIDATION',
+        'PERMANENT',
+        'AUTH_REQUIRED',
+      ] as const) {
+        mockQueue.add.mockClear();
+        const { variantId, wsId } = await createFixture(
+          PostStatus.QUEUED,
+          `non-retry-${failureCategory}`,
+        );
+        const spy = jest.spyOn(adapter, 'publish').mockResolvedValueOnce({
+          success: false,
+          failureCategory,
+          failureCode: `CODE_${failureCategory}`,
+          message: 'Non-retryable',
+        });
+
+        await processor.process({
+          id: `job-${failureCategory}`,
+          data: {
+            workspaceId: wsId,
+            publicationId: variantId,
+            dispatchVersion: 1,
+          },
+        } as any);
+        spy.mockRestore();
+
+        const updated = await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+        expect(updated.status).toBe(PostStatus.FAILED);
+        expect(mockQueue.add).not.toHaveBeenCalled();
+      }
+
+      // Post-checkpoint TRANSIENT -> AMBIGUOUS (UNKNOWN) with zero retries
+      mockQueue.add.mockClear();
+      const { variantId, wsId } = await createFixture(
+        PostStatus.QUEUED,
+        'post-checkpoint-transient',
+      );
+      const checkpointSpy = jest
+        .spyOn(adapter, 'publish')
+        .mockImplementationOnce(async (_c, _i, _s, ctx: any) => {
+          await ctx.beforeFinalMutation();
+          return {
+            success: false,
+            failureCategory: 'TRANSIENT',
+            failureCode: 'NETWORK_ERROR',
+            message: 'Dropped after PUBLISH_REQUESTED',
+          };
+        });
+
+      await processor.process({
+        id: 'job-post-checkpoint-transient',
+        data: {
+          workspaceId: wsId,
+          publicationId: variantId,
+          dispatchVersion: 1,
+        },
+      } as any);
+      checkpointSpy.mockRestore();
+
+      const afterPostCheckpoint =
+        await prisma.postPlatformVariant.findUniqueOrThrow({
+          where: { id: variantId },
+        });
+      expect(afterPostCheckpoint.status).toBe(PostStatus.UNKNOWN);
+      expect(mockQueue.add).not.toHaveBeenCalled();
+    });
   });
 });

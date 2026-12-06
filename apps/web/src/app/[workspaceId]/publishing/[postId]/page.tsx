@@ -8,6 +8,7 @@ import {
   PostPlatformVariant,
   Post,
 } from "../../../../lib/query/publishing";
+import { getPublicationFailureReason } from "@agency-os/shared";
 import { mediaQueries } from "../../../../lib/query/media";
 import { getTargetMediaValidationError } from "../../../../lib/publishing/validation";
 import { accountQueries } from "../../../../lib/query/accounts";
@@ -890,9 +891,22 @@ function TargetCard({
       )}
 
       {variant.status === "FAILED" && (
-        <div className="mb-3 p-2 bg-red-50 text-red-700 text-xs rounded">
-          <p className="font-semibold">Publishing failed</p>
-          <p>Please check your settings and try again.</p>
+        <div
+          role="alert"
+          className="mb-3 p-2.5 bg-red-50 text-red-700 text-xs rounded border border-red-200 flex items-start gap-2"
+        >
+          <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+          <div className="space-y-0.5">
+            <p className="font-semibold">Publishing failed</p>
+            <p>
+              {variant.failureReason ||
+                getPublicationFailureReason({
+                  failureCategory: variant.failureCategory,
+                  failureCode: variant.failureCode,
+                  provider: variant.socialAccount?.provider,
+                })}
+            </p>
+          </div>
         </div>
       )}
 

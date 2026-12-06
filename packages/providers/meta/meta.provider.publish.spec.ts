@@ -6,6 +6,7 @@ import {
 } from "../core/interfaces/IPublishingProvider";
 import { Readable } from "stream";
 import sizeOf from "image-size";
+import sharp from "sharp";
 
 vi.mock("image-size", async (importOriginal) => {
   const actual = (await importOriginal()) as any;
@@ -866,32 +867,195 @@ describe("Instagram Provider Publishing", () => {
       expect(result.success).toBe(true);
     });
 
-    it("portrait just outside range rejected", async () => {
+    it("3:4 portrait auto-crops to 4:5 and uploads derived object", async () => {
+      const portraitBuf = await sharp({
+        create: { width: 900, height: 1200, channels: 3, background: { r: 20, g: 80, b: 160 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const putObject = vi.fn().mockResolvedValue(undefined);
+      const getSignedReadUrl = vi.fn().mockResolvedValue("https://signed.example.com/derived");
       const mediaSource = {
-        getStream: async () => import("stream").then((s) => s.Readable.from([createMockJpeg(1080, 1368)])) as any, // 1080/1368 = 0.789
-        getSignedReadUrl: async () => "https://url",
+        getStream: async () => Readable.from([portraitBuf]) as any,
+        getSignedReadUrl,
+        putObject,
       };
       const result = await provider.publish(
         { accessToken: "token" },
-        { attemptId: "1", externalAccountId: "ig1", content: "", media: [{ key: "k", mimeType: "image/jpeg", size: 1000 }] },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/orig.jpg", mimeType: "image/jpeg", sizeBytes: portraitBuf.length }], providerOptions: {} },
         mediaSource, mockCtx
       );
-      expect(result.success).toBe(false);
-      expect(result.failureCode).toBe("IMAGE_ASPECT_RATIO_UNSUPPORTED");
+      expect(result.success).toBe(true);
+      expect(putObject).toHaveBeenCalledTimes(1);
+      const [derivedKey, uploadedBuf, mime] = putObject.mock.calls[0];
+      expect(derivedKey).toBe("ws-1/orig.jpg/derived/crop-4x5.jpg");
+      expect(mime).toBe("image/jpeg");
+      const croppedMeta = await sharp(uploadedBuf).metadata();
+      expect(croppedMeta.width).toBe(900);
+      expect(croppedMeta.height).toBe(1125);
+      expect(getSignedReadUrl).toHaveBeenCalledWith("ws-1/orig.jpg/derived/crop-4x5.jpg", 300);
     });
 
-    it("landscape just outside range rejected", async () => {
+    it("2:1 landscape auto-crops to 1.91:1 and uploads derived object", async () => {
+      const landscapeBuf = await sharp({
+        create: { width: 1600, height: 800, channels: 3, background: { r: 80, g: 40, b: 120 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const putObject = vi.fn().mockResolvedValue(undefined);
+      const getSignedReadUrl = vi.fn().mockResolvedValue("https://signed.example.com/derived-land");
       const mediaSource = {
-        getStream: async () => import("stream").then((s) => s.Readable.from([createMockJpeg(1920, 1000)])) as any, // 1.92
-        getSignedReadUrl: async () => "https://url",
+        getStream: async () => Readable.from([landscapeBuf]) as any,
+        getSignedReadUrl,
+        putObject,
       };
       const result = await provider.publish(
         { accessToken: "token" },
-        { attemptId: "1", externalAccountId: "ig1", content: "", media: [{ key: "k", mimeType: "image/jpeg", size: 1000 }] },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/wide.jpg", mimeType: "image/jpeg", sizeBytes: landscapeBuf.length }], providerOptions: {} },
+        mediaSource, mockCtx
+      );
+      expect(result.success).toBe(true);
+      expect(putObject).toHaveBeenCalledTimes(1);
+      const [derivedKey, uploadedBuf, mime] = putObject.mock.calls[0];
+      expect(derivedKey).toBe("ws-1/wide.jpg/derived/crop-1.91x1.jpg");
+      expect(mime).toBe("image/jpeg");
+      const croppedMeta = await sharp(uploadedBuf).metadata();
+      expect(croppedMeta.width).toBe(1528);
+      expect(croppedMeta.height).toBe(800);
+      expect(getSignedReadUrl).toHaveBeenCalledWith("ws-1/wide.jpg/derived/crop-1.91x1.jpg", 300);
+    });
+
+    it("1:1 square image passes through untouched without putObject", async () => {
+      const putObject = vi.fn().mockResolvedValue(undefined);
+      const getSignedReadUrl = vi.fn().mockResolvedValue("https://url");
+      const mediaSource = {
+        getStream: async () => Readable.from([createMockJpeg(1080, 1080)]) as any,
+        getSignedReadUrl,
+        putObject,
+      };
+      const result = await provider.publish(
+        { accessToken: "token" },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/square.jpg", mimeType: "image/jpeg", sizeBytes: 1000 }], providerOptions: {} },
+        mediaSource, mockCtx
+      );
+      expect(result.success).toBe(true);
+      expect(putObject).not.toHaveBeenCalled();
+      expect(getSignedReadUrl).toHaveBeenCalledWith("ws-1/square.jpg", 300);
+    });
+
+    it("portrait EXIF orientation 6 (raw 1200x900) rotates first and center-crops to 4:5", async () => {
+      const orientedBuf = await sharp({
+        create: { width: 1200, height: 900, channels: 3, background: { r: 40, g: 160, b: 80 } },
+      })
+        .withMetadata({ orientation: 6 })
+        .jpeg()
+        .toBuffer();
+
+      const putObject = vi.fn().mockResolvedValue(undefined);
+      const getSignedReadUrl = vi.fn().mockResolvedValue("https://signed.example.com/rot6");
+      const mediaSource = {
+        getStream: async () => Readable.from([orientedBuf]) as any,
+        getSignedReadUrl,
+        putObject,
+      };
+      const result = await provider.publish(
+        { accessToken: "token" },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/rot6.jpg", mimeType: "image/jpeg", sizeBytes: orientedBuf.length }], providerOptions: {} },
+        mediaSource, mockCtx
+      );
+      expect(result.success).toBe(true);
+      expect(putObject).toHaveBeenCalledTimes(1);
+      const [derivedKey, uploadedBuf] = putObject.mock.calls[0];
+      expect(derivedKey).toBe("ws-1/rot6.jpg/derived/crop-4x5.jpg");
+      const croppedMeta = await sharp(uploadedBuf).metadata();
+      expect(croppedMeta.width).toBe(900);
+      expect(croppedMeta.height).toBe(1125);
+      expect(getSignedReadUrl).toHaveBeenCalledWith("ws-1/rot6.jpg/derived/crop-4x5.jpg", 300);
+    });
+
+    it("rejects out-of-range portrait when short side is under 320px", async () => {
+      const tinyPortrait = await sharp({
+        create: { width: 280, height: 500, channels: 3, background: { r: 100, g: 100, b: 100 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const putObject = vi.fn();
+      const mediaSource = {
+        getStream: async () => Readable.from([tinyPortrait]) as any,
+        getSignedReadUrl: async () => "https://url",
+        putObject,
+      };
+      const result = await provider.publish(
+        { accessToken: "token" },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/tiny.jpg", mimeType: "image/jpeg", sizeBytes: tinyPortrait.length }], providerOptions: {} },
         mediaSource, mockCtx
       );
       expect(result.success).toBe(false);
-      expect(result.failureCode).toBe("IMAGE_ASPECT_RATIO_UNSUPPORTED");
+      if (!result.success) {
+        expect(result.failureCategory).toBe("VALIDATION");
+        expect(result.failureCode).toBe("IMAGE_ASPECT_RATIO_UNSUPPORTED");
+        expect(result.message).toContain("0.56");
+        expect(result.message).toContain("320px");
+      }
+      expect(putObject).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("rejects out-of-range landscape when short side is under 320px", async () => {
+      const tinyLandscape = await sharp({
+        create: { width: 1000, height: 200, channels: 3, background: { r: 100, g: 100, b: 100 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const putObject = vi.fn();
+      const mediaSource = {
+        getStream: async () => Readable.from([tinyLandscape]) as any,
+        getSignedReadUrl: async () => "https://url",
+        putObject,
+      };
+      const result = await provider.publish(
+        { accessToken: "token" },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/banner.jpg", mimeType: "image/jpeg", sizeBytes: tinyLandscape.length }], providerOptions: {} },
+        mediaSource, mockCtx
+      );
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.failureCategory).toBe("VALIDATION");
+        expect(result.failureCode).toBe("IMAGE_ASPECT_RATIO_UNSUPPORTED");
+        expect(result.message).toContain("5.00");
+        expect(result.message).toContain("320px");
+      }
+      expect(putObject).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("returns TRANSIENT DERIVED_MEDIA_UPLOAD_FAILED if putObject fails", async () => {
+      const portraitBuf = await sharp({
+        create: { width: 900, height: 1200, channels: 3, background: { r: 20, g: 80, b: 160 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const mediaSource = {
+        getStream: async () => Readable.from([portraitBuf]) as any,
+        getSignedReadUrl: async () => "https://url",
+        putObject: vi.fn().mockRejectedValue(new Error("R2 transient failure")),
+      };
+      const result = await provider.publish(
+        { accessToken: "token" },
+        { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "ws-1/orig.jpg", mimeType: "image/jpeg", sizeBytes: portraitBuf.length }], providerOptions: {} },
+        mediaSource, mockCtx
+      );
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.failureCategory).toBe("TRANSIENT");
+        expect(result.failureCode).toBe("DERIVED_MEDIA_UPLOAD_FAILED");
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
     it("zero width or invalid stream rejected", async () => {
@@ -977,15 +1141,31 @@ describe("Instagram Provider Publishing", () => {
         expect(result.success).toBe(true);
       });
 
-      it("orientation 3 - no width/height swap", async () => {
-        // raw 1080x1368 (ratio 0.78 INVALID). Orientation 3 is 180deg, so no swap. Should stay invalid.
-        vi.mocked(sizeOf).mockReturnValue({ width: 1080, height: 1368, type: "jpg", orientation: 3 });
+      it("orientation 3 - no width/height swap (auto-crops portrait without swapping axes)", async () => {
+        // raw 900x1200 (ratio 0.75 portrait). Orientation 3 is 180deg, so axes do not swap -> crops to 4:5 (900x1125).
+        const portraitOri3 = await sharp({
+          create: { width: 900, height: 1200, channels: 3, background: { r: 60, g: 60, b: 60 } },
+        })
+          .withMetadata({ orientation: 3 })
+          .jpeg()
+          .toBuffer();
+        const putObject = vi.fn().mockResolvedValue(undefined);
         const mediaSource = {
-          getStream: async () => import("stream").then((s) => s.Readable.from([Buffer.from("dummy")])) as any,
+          getStream: async () => Readable.from([portraitOri3]) as any,
           getSignedReadUrl: async () => "https://url",
+          putObject,
         };
-        const result = await provider.publish({ accessToken: "token" }, { attemptId: "1", externalAccountId: "ig1", content: "", media: [{ key: "k", mimeType: "image/jpeg", size: 1000 }] }, mediaSource, mockCtx);
-        expect(result.success).toBe(false);
+        const result = await provider.publish(
+          { accessToken: "token" },
+          { attemptId: "1", targetId: "t", workspaceId: "w", externalAccountId: "ig1", content: "", media: [{ key: "k3", mimeType: "image/jpeg", sizeBytes: portraitOri3.length }], providerOptions: {} },
+          mediaSource,
+          mockCtx,
+        );
+        expect(result.success).toBe(true);
+        const [, uploadedBuf] = putObject.mock.calls[0];
+        const meta = await sharp(uploadedBuf).metadata();
+        expect(meta.width).toBe(900);
+        expect(meta.height).toBe(1125);
       });
 
       it("no-EXIF JPEG behavior", async () => {
