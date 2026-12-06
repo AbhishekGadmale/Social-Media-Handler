@@ -19,4 +19,5 @@ export interface IObjectStorage {
   copyObject(sourceKey: string, destinationKey: string): Promise<void>;
   deleteObject(storageKey: string): Promise<void>;
   getSignedReadUrl?(storageKey: string, ttlSeconds: number): Promise<string>;
+  putObject?(storageKey: string, body: Buffer, contentType: string): Promise<void>;
 }

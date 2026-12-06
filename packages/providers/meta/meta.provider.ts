@@ -26,6 +26,7 @@ import {
 } from "../core/interfaces/IPublishingProvider";
 import { IMediaContentSource } from "../core/interfaces/IMediaContentSource";
 import sizeOf from "image-size";
+import sharp from "sharp";
 
 const InstagramCarouselProviderStateSchema = z.object({
   kind: z.literal("INSTAGRAM_CAROUSEL"),
@@ -955,6 +956,216 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
     };
   }
 
+  private async uploadDerivedInstagramJpeg(
+    derivedKey: string,
+    jpegBuffer: Buffer,
+    mediaSource: IMediaContentSource,
+    accessToken: string,
+  ): Promise<{ storageKey: string } | { failure: ProviderPublishFailure }> {
+    if (!mediaSource.putObject) {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "TRANSIENT",
+          failureCode: "NO_OBJECT_WRITE_SUPPORT",
+          message: "Storage does not support putObject",
+        },
+      };
+    }
+
+    try {
+      await mediaSource.putObject(derivedKey, jpegBuffer, "image/jpeg");
+    } catch (e: any) {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "TRANSIENT",
+          failureCode: "DERIVED_MEDIA_UPLOAD_FAILED",
+          message: `Failed to store cropped image: ${this.sanitizeErrorMessage(
+            e?.message || "Unknown storage error",
+            accessToken,
+          )}`,
+        },
+      };
+    }
+
+    return { storageKey: derivedKey };
+  }
+
+  /**
+   * Validates single-image geometry and center-crops out-of-range images
+   * after applying EXIF orientation (portrait -> 4:5, landscape -> 1.91:1).
+   */
+  private async prepareInstagramImageKey(
+    mediaKey: string,
+    mediaSource: IMediaContentSource,
+    accessToken: string,
+  ): Promise<{ storageKey: string } | { failure: ProviderPublishFailure }> {
+    let dims: ReturnType<typeof sizeOf> | null = null;
+    let isOutOfRange = false;
+    const chunks: Buffer[] = [];
+
+    try {
+      const stream = await mediaSource.getStream(mediaKey);
+      try {
+        for await (const chunk of stream) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          if (!dims) {
+            const buffer = Buffer.concat(chunks);
+            try {
+              const parsed = sizeOf(buffer);
+              if (parsed && parsed.width && parsed.height) {
+                dims = parsed;
+                let width = parsed.width;
+                let height = parsed.height;
+
+                // EXIF orientation (5-8 means 90/270 degree rotation)
+                if (
+                  parsed.orientation &&
+                  parsed.orientation >= 5 &&
+                  parsed.orientation <= 8
+                ) {
+                  width = parsed.height;
+                  height = parsed.width;
+                }
+
+                isOutOfRange =
+                  width * 100 < height * 80 || width * 100 > height * 191;
+                if (!isOutOfRange) {
+                  break; // Found in-range dimensions, exit stream early
+                }
+              }
+            } catch {
+              // sizeOf throws until enough bytes are buffered
+            }
+          }
+        }
+      } finally {
+        if (typeof stream.destroy === "function") {
+          stream.destroy();
+        }
+      }
+    } catch {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+          message: "Failed to read image metadata",
+        },
+      };
+    }
+
+    if (!dims || !dims.width || !dims.height) {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+          message: "Failed to determine image dimensions",
+        },
+      };
+    }
+
+    if (!isOutOfRange) {
+      return { storageKey: mediaKey };
+    }
+
+    let orientedBuffer: Buffer;
+    let orientedWidth: number | undefined;
+    let orientedHeight: number | undefined;
+    try {
+      const rotated = await sharp(Buffer.concat(chunks))
+        .rotate()
+        .toBuffer({ resolveWithObject: true });
+      orientedBuffer = rotated.data;
+      orientedWidth = rotated.info.width;
+      orientedHeight = rotated.info.height;
+    } catch {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+          message: "Failed to read image metadata",
+        },
+      };
+    }
+
+    if (!orientedWidth || !orientedHeight) {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+          message: "Failed to determine image dimensions",
+        },
+      };
+    }
+
+    const baseKey = mediaKey.replace(/\/+$/, "");
+    const isPortraitOut = orientedWidth * 100 < orientedHeight * 80;
+    const isLandscapeOut = orientedWidth * 100 > orientedHeight * 191;
+
+    if (!isPortraitOut && !isLandscapeOut) {
+      const orientedJpeg = await sharp(orientedBuffer)
+        .jpeg({ quality: 90 })
+        .toBuffer();
+      return this.uploadDerivedInstagramJpeg(
+        `${baseKey}/derived/oriented.jpg`,
+        orientedJpeg,
+        mediaSource,
+        accessToken,
+      );
+    }
+
+    const actualRatio = orientedWidth / orientedHeight;
+    const cropWidth = isPortraitOut
+      ? orientedWidth
+      : Math.floor((orientedHeight * 191) / 100);
+    const cropHeight = isPortraitOut
+      ? Math.floor((orientedWidth * 5) / 4)
+      : orientedHeight;
+    const cropLabel = isPortraitOut ? "4x5" : "1.91x1";
+
+    if (Math.min(cropWidth, cropHeight) < 320) {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_ASPECT_RATIO_UNSUPPORTED",
+          message: `Instagram requires aspect ratio between 4:5 (0.8) and 1.91:1 with a minimum short side of 320px. Got ratio ${actualRatio.toFixed(2)} (${orientedWidth}x${orientedHeight}); cropped dimensions (${cropWidth}x${cropHeight}) are below the 320px minimum.`,
+        },
+      };
+    }
+
+    const left = Math.floor((orientedWidth - cropWidth) / 2);
+    const top = Math.floor((orientedHeight - cropHeight) / 2);
+    let croppedBuffer: Buffer;
+    try {
+      croppedBuffer = await sharp(orientedBuffer)
+        .extract({ left, top, width: cropWidth, height: cropHeight })
+        .jpeg({ quality: 90 })
+        .toBuffer();
+    } catch {
+      return {
+        failure: {
+          success: false,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+          message: "Failed to read image metadata",
+        },
+      };
+    }
+
+    return this.uploadDerivedInstagramJpeg(
+      `${baseKey}/derived/crop-${cropLabel}.jpg`,
+      croppedBuffer,
+      mediaSource,
+      accessToken,
+    );
+  }
+
   private async publishInstagramImage(
     credentials: ProviderExecutionCredentials,
     input: ProviderPublicationInput,
@@ -1002,73 +1213,19 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
     }
 
     const media = input.media![0];
-
-    // Image Geometry Validation
-    let dims: ReturnType<typeof sizeOf> | null = null;
-    try {
-      const stream = await mediaSource.getStream(media.key!);
-      const chunks: Buffer[] = [];
-      try {
-        for await (const chunk of stream) {
-          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-          const buffer = Buffer.concat(chunks);
-          try {
-            dims = sizeOf(buffer);
-            if (dims && dims.width && dims.height) {
-              break; // Found dimensions, exit stream early
-            }
-          } catch (e) {
-            // sizeOf throws until enough bytes are buffered
-          }
-        }
-      } finally {
-        if (typeof stream.destroy === "function") {
-          stream.destroy();
-        }
-      }
-      if (!dims || !dims.width || !dims.height) {
-        return {
-          success: false,
-          failureCategory: "VALIDATION",
-          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
-          message: "Failed to determine image dimensions",
-        };
-      }
-
-      let width = dims.width;
-      let height = dims.height;
-
-      // EXIF orientation (5-8 means 90/270 degree rotation)
-      if (dims.orientation && dims.orientation >= 5 && dims.orientation <= 8) {
-        width = dims.height;
-        height = dims.width;
-      }
-
-      // Ensure we don't have floating point inaccuracies
-      // ratio = width / height
-      // 0.8 <= ratio <= 1.91 => 80 * height <= 100 * width && 100 * width <= 191 * height
-      if (width * 100 < height * 80 || width * 100 > height * 191) {
-        const ratio = width / height;
-        return {
-          success: false,
-          failureCategory: "VALIDATION",
-          failureCode: "IMAGE_ASPECT_RATIO_UNSUPPORTED",
-          message: `Instagram requires aspect ratio between 4:5 (0.8) and 1.91:1. Got ${ratio.toFixed(2)} (${width}x${height}).`,
-        };
-      }
-    } catch (e: any) {
-      return {
-        success: false,
-        failureCategory: "VALIDATION",
-        failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
-        message: "Failed to read image metadata",
-      };
+    const prepared = await this.prepareInstagramImageKey(
+      media.key!,
+      mediaSource,
+      credentials.accessToken,
+    );
+    if ("failure" in prepared) {
+      return prepared.failure;
     }
 
     let imageUrl: string;
     try {
       imageUrl = await mediaSource.getSignedReadUrl(
-        media.key!,
+        prepared.storageKey,
         this.INSTAGRAM_SIGNED_URL_TTL_SECONDS,
       );
     } catch (e: any) {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { S3ObjectStorage } from "./s3.storage";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 // Mock the AWS SDK presigner
 vi.mock("@aws-sdk/s3-request-presigner", () => {
@@ -50,5 +50,31 @@ describe("S3ObjectStorage", () => {
     expect(command.input.Bucket).toBe("test-bucket");
     expect(command.input.Key).toBe("test/image.jpg");
     expect(options.expiresIn).toBe(300);
+  });
+
+  it("uploads derived object via PutObjectCommand in putObject", async () => {
+    const mockSend = vi.fn().mockResolvedValue({});
+    vi.mocked(S3Client).mockImplementationOnce(() => ({ send: mockSend }) as any);
+
+    const storage = new S3ObjectStorage({
+      bucket: "test-bucket",
+      region: "us-east-1",
+      endpoint: "https://s3.amazonaws.com",
+      accessKeyId: "key",
+      secretAccessKey: "secret",
+    });
+
+    const body = Buffer.from("cropped-jpeg-bytes");
+    await storage.putObject("ws-1/orig.jpg/derived/crop-4x5.jpg", body, "image/jpeg");
+
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const cmd = mockSend.mock.calls[0][0];
+    expect(cmd).toBeInstanceOf(PutObjectCommand);
+    expect(cmd.input).toEqual({
+      Bucket: "test-bucket",
+      Key: "ws-1/orig.jpg/derived/crop-4x5.jpg",
+      Body: body,
+      ContentType: "image/jpeg",
+    });
   });
 });

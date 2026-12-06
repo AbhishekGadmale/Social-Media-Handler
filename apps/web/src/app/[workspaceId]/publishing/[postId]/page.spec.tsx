@@ -1612,4 +1612,71 @@ describe("TargetCard Platform Identity Badge", () => {
     ).not.toBeInTheDocument();
     expect(container.querySelector('svg[fill^="#"]')).toBeNull();
   });
+
+  test("renders user-facing failure reason from API or mapped failureCode under Publishing failed", async () => {
+    queryClient.setQueryData(["workspaces", "ws-1", "posts", "post-1"], {
+      id: "post-1",
+      workspaceId: "ws-1",
+      content: "IG test",
+      status: "FAILED",
+      media: [],
+      variants: [
+        {
+          id: "var-api-reason",
+          postId: "post-1",
+          socialAccountId: "acc-ig-1",
+          status: "FAILED",
+          externalPostId: null,
+          canonicalUrl: null,
+          failureCategory: "TRANSIENT",
+          failureCode: "NETWORK_ERROR",
+          failureReason:
+            "The connection to Instagram dropped — please try again.",
+          socialAccount: { name: "Brand IG 1", provider: "INSTAGRAM" },
+        },
+        {
+          id: "var-code-mapped",
+          postId: "post-1",
+          socialAccountId: "acc-ig-2",
+          status: "FAILED",
+          externalPostId: null,
+          canonicalUrl: null,
+          failureCategory: "VALIDATION",
+          failureCode: "IMAGE_ASPECT_RATIO_UNSUPPORTED",
+          socialAccount: { name: "Brand IG 2", provider: "INSTAGRAM" },
+        },
+        {
+          id: "var-unknown-code",
+          postId: "post-1",
+          socialAccountId: "acc-ig-3",
+          status: "FAILED",
+          externalPostId: null,
+          canonicalUrl: null,
+          failureCategory: null,
+          failureCode: "UNKNOWN_PROVIDER_CODE",
+          socialAccount: { name: "Brand IG 3", provider: "INSTAGRAM" },
+        },
+      ],
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PostDetailPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findAllByText("Publishing failed")).toHaveLength(3);
+    expect(
+      screen.getByText("The connection to Instagram dropped — please try again."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This image doesn't meet Instagram's format requirements — Instagram needs 4:5 to 1.91:1 with at least 320px on the short side.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Please check your settings and try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("UNKNOWN_PROVIDER_CODE")).not.toBeInTheDocument();
+  });
 });

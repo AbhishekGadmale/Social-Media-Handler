@@ -20,7 +20,11 @@ import {
 } from '@agency-os/database';
 import { generateId } from '@agency-os/database';
 import { PostStatus, Prisma } from '@agency-os/database';
-import { ExecutionMetadata, ExecutionPhase } from '@agency-os/shared';
+import {
+  ExecutionMetadata,
+  ExecutionPhase,
+  getPublicationFailureReason,
+} from '@agency-os/shared';
 import { CreatePostDto, UpdatePostDto } from '../dto/post.dto';
 import {
   AddPublicationTargetDto,
@@ -190,7 +194,15 @@ export class PublishingApplicationService {
     const post: any = await repo.posts.findById(postId, {
       include: {
         media: { orderBy: { sortOrder: 'asc' }, include: { media: true } },
-        variants: { include: { socialAccount: true } },
+        variants: {
+          include: {
+            socialAccount: true,
+            attempts: {
+              orderBy: { attemptNumber: 'desc' },
+              take: 1,
+            },
+          },
+        },
       },
     });
     if (!post) throw new NotFoundException('Post not found');
@@ -202,6 +214,33 @@ export class PublishingApplicationService {
       )
     ) {
       throw new NotFoundException('Post not found');
+    }
+
+    if (Array.isArray(post.variants)) {
+      post.variants = post.variants.map((variant: any) => {
+        const { attempts, ...rest } = variant;
+        const latestAttempt =
+          Array.isArray(attempts) && attempts.length > 0 ? attempts[0] : null;
+        const isFailed = variant.status === PostStatus.FAILED;
+        const failureCategory = isFailed
+          ? (latestAttempt?.failureCategory ?? null)
+          : null;
+        const failureCode = isFailed ? (latestAttempt?.failureCode ?? null) : null;
+        const failureReason = isFailed
+          ? getPublicationFailureReason({
+              failureCategory,
+              failureCode,
+              provider: variant.socialAccount?.provider,
+            })
+          : null;
+
+        return {
+          ...rest,
+          failureCategory,
+          failureCode,
+          failureReason,
+        };
+      });
     }
 
     return post;

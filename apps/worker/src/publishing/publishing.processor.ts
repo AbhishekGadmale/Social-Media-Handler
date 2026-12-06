@@ -1,7 +1,7 @@
 /* eslint-disable */
-import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
-import { Inject } from '@nestjs/common';
+import { Processor, WorkerHost, InjectQueue } from '@nestjs/bullmq';
+import { Job, Queue } from 'bullmq';
+import { Inject, Optional } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import {
   PrismaClient,
@@ -30,6 +30,9 @@ import { TokenService, AuthRequiredError } from './token.service';
 
 @Processor('publish', { concurrency: 5 })
 export class PublishingProcessor extends WorkerHost {
+  private static readonly MAX_PUBLISH_ATTEMPTS = 3;
+  private static readonly TRANSIENT_RETRY_DELAYS_MS = [30_000, 120_000];
+
   constructor(
     private readonly prisma: PrismaClient,
     private readonly providerRegistry: ProviderRegistry,
@@ -39,6 +42,9 @@ export class PublishingProcessor extends WorkerHost {
     private readonly storage: IObjectStorage & IMediaContentSource,
     @InjectPinoLogger(PublishingProcessor.name)
     private readonly logger: PinoLogger,
+    @Optional()
+    @InjectQueue('publish')
+    private readonly publishQueue?: Queue,
   ) {
     super();
   }
@@ -152,6 +158,7 @@ export class PublishingProcessor extends WorkerHost {
       dispatchVersion,
       operationId,
       correlationId,
+      transientRetryCount,
     } = job.data;
     const repo = new PublishingRepository(this.prisma, workspaceId);
 
@@ -570,6 +577,10 @@ export class PublishingProcessor extends WorkerHost {
     }, PUBLISH_HEARTBEAT_INTERVAL_MS);
 
     let result;
+    const parsedInitialPhase =
+      isContinuation && variant.executionMetadata
+        ? safeParseExecutionMetadata(variant.executionMetadata)
+        : null;
     let currentSourcePhase:
       | 'FAILED'
       | 'INITIATED'
@@ -577,7 +588,10 @@ export class PublishingProcessor extends WorkerHost {
       | 'PROCESSING_REMOTE'
       | 'PUBLISH_REQUESTED'
       | 'COMPLETED'
-      | 'AMBIGUOUS' = isContinuation ? 'PROCESSING_REMOTE' : 'INITIATED';
+      | 'AMBIGUOUS' =
+      parsedInitialPhase && parsedInitialPhase.success
+        ? parsedInitialPhase.data.phase
+        : 'INITIATED';
     try {
       this.logger.info({
         msg: 'publication.provider_publish_start',
@@ -925,6 +939,29 @@ export class PublishingProcessor extends WorkerHost {
           },
         );
       } else {
+        const currentAttempt = (transientRetryCount ?? 0) + 1;
+        if (
+          result.failureCategory === 'TRANSIENT' &&
+          currentAttempt < PublishingProcessor.MAX_PUBLISH_ATTEMPTS &&
+          this.publishQueue
+        ) {
+          await this.scheduleTransientRetry({
+            workspaceId,
+            publicationId,
+            attemptId: attempt.id,
+            currentAttempt,
+            result,
+            executionRepo,
+            currentOperationId: currentOperationId!,
+            currentSourcePhase: currentSourcePhase as any,
+            expectedDispatchVersion,
+            executionMetadata: variant.executionMetadata as any,
+            correlationId,
+            jobMeta,
+          });
+          return;
+        }
+
         try {
           await this.handleFailure(
             publicationId,
@@ -1029,6 +1066,138 @@ export class PublishingProcessor extends WorkerHost {
         publicationId,
         'PUBLICATION_SUCCEEDED',
       );
+  }
+
+  private async scheduleTransientRetry(params: {
+    workspaceId: string;
+    publicationId: string;
+    attemptId: string;
+    currentAttempt: number;
+    result: any;
+    executionRepo: ExecutionMetadataRepository;
+    currentOperationId: string;
+    currentSourcePhase: any;
+    expectedDispatchVersion: number;
+    executionMetadata?: any;
+    correlationId?: string;
+    jobMeta: Record<string, any>;
+  }) {
+    const delayMs =
+      PublishingProcessor.TRANSIENT_RETRY_DELAYS_MS[params.currentAttempt - 1] ??
+      120_000;
+    let nextDispatchVersion: number | null = null;
+
+    await this.prisma.$transaction(async (tx) => {
+      if (params.currentSourcePhase === 'PROCESSING_REMOTE') {
+        const tr = await params.executionRepo.transitionOperation(
+          params.publicationId,
+          params.currentOperationId,
+          'PROCESSING_REMOTE',
+          'PROCESSING_REMOTE',
+          params.expectedDispatchVersion,
+          {
+            delayMs,
+            remoteResourceId: params.executionMetadata?.remoteResourceId,
+            preparationState: params.executionMetadata?.preparationState,
+          },
+          tx,
+        );
+        if (tr.type !== ExecutionTransitionResultType.SUCCESS) {
+          return;
+        }
+        nextDispatchVersion = tr.variant.dispatchVersion;
+      } else {
+        const claimed = await tx.postPlatformVariant.updateMany({
+          where: {
+            id: params.publicationId,
+            workspaceId: params.workspaceId,
+            status: PostStatus.PUBLISHING,
+            dispatchVersion: params.expectedDispatchVersion,
+          },
+          data: {
+            dispatchVersion: { increment: 1 },
+          },
+        });
+        if (claimed.count !== 1) {
+          return;
+        }
+        nextDispatchVersion = params.expectedDispatchVersion + 1;
+      }
+
+      await tx.publicationAttempt.update({
+        where: { id: params.attemptId },
+        data: {
+          status: 'FAILED',
+          failureCategory: 'TRANSIENT',
+          failureCode: params.result.failureCode || 'NETWORK_ERROR',
+          completedAt: new Date(),
+          providerResponse: this.sanitizeProviderResponse(params.result),
+        },
+      });
+    });
+
+    if (nextDispatchVersion === null) {
+      this.logger.warn({
+        msg: 'publication.transient_retry_fenced',
+        ...params.jobMeta,
+      });
+      return;
+    }
+
+    const retryJobId = `publication-${params.publicationId}-v${nextDispatchVersion}`;
+    try {
+      await this.publishQueue!.add(
+        'publish-job',
+        {
+          workspaceId: params.workspaceId,
+          publicationId: params.publicationId,
+          dispatchVersion: nextDispatchVersion,
+          operationId: params.currentOperationId,
+          correlationId: params.correlationId,
+          transientRetryCount: params.currentAttempt,
+        },
+        {
+          jobId: retryJobId,
+          delay: delayMs,
+          attempts: 1,
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      );
+
+      this.logger.warn({
+        msg: 'publication.transient_retry_scheduled',
+        attempt: params.currentAttempt,
+        maxAttempts: PublishingProcessor.MAX_PUBLISH_ATTEMPTS,
+        delayMs,
+        nextDispatchVersion,
+        failureCode: params.result.failureCode,
+        ...params.jobMeta,
+      });
+    } catch (enqueueErr: any) {
+      this.logger.error({
+        msg: 'publication.transient_retry_enqueue_failed',
+        err: enqueueErr?.message,
+        nextDispatchVersion,
+        ...params.jobMeta,
+      });
+      await this.handleFailure(
+        params.publicationId,
+        params.attemptId,
+        'TRANSIENT',
+        params.result.failureCode || 'NETWORK_ERROR',
+        params.result.message || 'Retry enqueue failed',
+        params.result.retryAfterSeconds,
+        params.result,
+        params.executionRepo,
+        {
+          currentOperationId: params.currentOperationId,
+          currentSourcePhase: params.currentSourcePhase,
+          expectedDispatchVersion: nextDispatchVersion,
+        },
+        params.jobMeta,
+      ).catch(() => {});
+    }
   }
 
   private async handleFailure(

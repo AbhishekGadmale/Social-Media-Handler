@@ -18,6 +18,7 @@
     "zod": "^3.0.0"
   },
   "devDependencies": {
+    "@agency-os/config": "workspace:*",
     "typescript": "^5.0.0"
   }
 }
