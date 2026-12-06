@@ -6872,3 +6872,34 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - Local note: `pnpm --filter @agency-os/worker test src/publishing/publishing.worker.spec.ts` failed locally (`25/25`) because PostgreSQL is not running on `localhost:5432`; full CI (`Tests`, `API E2E Tests`, `Code Quality (Lint & Typecheck)`, `Application Builds`, `Docker Build & Smoke Test`, `GitGuardian Security Checks`) pending on PR push.
 - **Release Gate**:
   - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
+
+---
+
+## 100. Add business_management Scope to Meta Provider OAuth (2026-12-06)
+
+- **Branch**: `fix/meta-business-management-scope` (base `main` SHA `78534cd49e1d68d3022d0f79b1695e431a050a8d`; code commit `5f732d737f01761ac160de45cfad7398d097f209`)
+- **PR head at approval**: pending independent review
+- **Root Cause & Explorer Proof (2026-12-06)**:
+  - The `"Agency Os"` Page (`1530210746833587`) sits inside the Gadmale Technologies business portfolio, and Meta does not return portfolio Pages from `GET /me/accounts` unless the token carries `business_management`.
+  - **Graph API Explorer proof**: a token for app `973809468828412` with `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish` returned `{"data": []}`, whereas the same token with `business_management` added returned the `"Agency Os"` Page (`1530210746833587`).
+  - Because `MetaProvider` requested only those five permissions, Instagram callbacks failed with `"No profiles returned from INSTAGRAM"` even though token exchange succeeded. Callback, token exchange, fetch retry (PR #113), IPv6 handling (PR #112), cookie domain (PR #111), and trust proxy (PR #110) were unaffected.
+- **Files Changed**:
+  - `packages/providers/meta/meta.provider.ts`:
+    - `getAuthorizationUrl` (lines `108-115` [added `"business_management"` at line `114`], previously lines `108-114` on `main` `78534cd4`): appended `"business_management"` after `"instagram_content_publish"`.
+    - `exchangeAuthorizationCode` (lines `197-204` [added `"business_management"` at line `203`], previously lines `196-202` on `main` `78534cd4`): appended `"business_management"` in the same position so stored `grantedScopes` match requested scopes.
+  - `packages/providers/meta/meta.provider.oauth.spec.ts`:
+    - Line `27`: updated `getAuthorizationUrl` scope assertion to `scope=pages_show_list%2Cpages_read_engagement%2Cpages_manage_posts%2Cinstagram_basic%2Cinstagram_content_publish%2Cbusiness_management`.
+  - `apps/api/src/modules/oauth/oauth.service.spec.ts` (downstream test sync):
+    - Lines `898-905` (added `'business_management'` at line `904`): updated `stores the Page token from profiles[0].credentials when Meta returns a single profile` `connCall.grantedScopes` assertion to include `'business_management'` returned by `MetaProvider.exchangeAuthorizationCode`.
+  - `IMPLEMENTATION_STATUS.md`: Added this §100 record.
+- **Verification Commands & Pass Counts**:
+  - Red-on-base: `pnpm --filter @agency-os/providers test meta/meta.provider.oauth.spec.ts` failed `1/39` (line `27`) against unmodified `meta.provider.ts`; `oauth.service.spec.ts` failed `1/28` (lines `898-904`) prior to syncing the downstream `grantedScopes` assertion.
+  - `pnpm --filter @agency-os/providers test`: exited `0`, **15/15 test files, 257/257 tests PASS** (`meta/meta.provider.oauth.spec.ts` `39/39`, `meta/meta.provider.carousel.spec.ts` `23/23`, `meta/meta.provider.publish.spec.ts` `50/50`, `meta/meta.provider.reels.spec.ts` `14/14`).
+  - `pnpm --filter @agency-os/api test src/modules/oauth/oauth.service.spec.ts`: exited `0`, **1/1 test file, 28/28 tests PASS**; `pnpm --filter @agency-os/api test src/modules/oauth/oauth.controller.spec.ts`: exited `0`, **1/1 test file, 26/26 tests PASS**.
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 357/357 tests PASS**.
+  - `pnpm turbo run lint`: exited `0`, **9/9 tasks successful (`0` errors)**.
+  - `pnpm turbo run typecheck`: exited `0`, **10/10 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+- **Dashboard & Post-Merge Prerequisite**:
+  - Owner must add `business_management` to the app's `"Manage everything on your Page"` use case in the Meta dashboard before reconnecting Instagram (`INSTAGRAM` becomes `ACTIVE` after fresh OAuth; existing Facebook connection does not need reconnecting).
+  - Do NOT merge until 6/6 CI is green on the PR head and independent review approves.
