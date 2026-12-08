@@ -6970,3 +6970,34 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - Not run locally: Postgres E2E `apps/worker/src/publishing/publishing.worker.spec.ts` (`localhost:5432` Postgres not running locally) and `docker compose up` (Docker Desktop daemon not running locally); both run in GitHub Actions CI (`Tests` and `Docker Build & Smoke Test`, which also validates `sharp` on `node:20-alpine`).
 - **Release Gate**:
   - Do NOT merge until 6/6 CI is green on PR head and independent review approves.
+
+## 103. Document Live Cloudflare R2 CORS Policy for Bucket `agency-os-media` (2026-12-06)
+
+- **Branch / Base**:
+  - Branch: `docs/r2-cors-policy`
+  - Base `main`: `ee061619cea9bc441335d0cd4c0680635c14a7b4`
+  - PR head at approval: pending independent review *(awaiting CI and independent review)*
+- **Scope**:
+  - Documentation-only record of a live Cloudflare dashboard setting for production bucket `agency-os-media`. No application code, `docker-compose*`, `.env.example`, or other documentation files changed, no credentials were added, no Cloudflare API calls were made, and no application behaviour changes in this PR.
+- **Live Cloudflare R2 CORS Policy (`agency-os-media`, as of `2026-12-06`)**:
+```json
+[
+  {
+    "AllowedOrigins": ["https://gadmaletechnologies.com"],
+    "AllowedMethods": ["GET", "PUT", "POST"],
+    "AllowedHeaders": ["Content-Type"]
+  }
+]
+```
+- **Where It Lives & How to Re-Apply**:
+  - Location: **Cloudflare dashboard → R2 → `agency-os-media` → Settings → CORS policy**.
+  - Re-apply procedure: paste the exact JSON array above into the bucket's **CORS policy** setting and save (preventing silent regression on a bucket rebuild or CORS reset; PR #116 added worker R2 credentials to `docker-compose.yml`, whereas the bucket CORS policy lives in the Cloudflare dashboard).
+- **Why It Exists**:
+  - Browser uploads go directly to Cloudflare R2 using presigned URLs and include a `Content-Type` header.
+  - Without `"AllowedHeaders": ["Content-Type"]` (as in the prior policy that had no `AllowedHeaders`), the CORS preflight fails with `403` and browser uploads fail as a `'network error'`.
+  - This rule is not a bypass: presigned, expiring, workspace-scoped upload URLs are still required, and this CORS rule only lets the browser complete the pre-authorised upload request.
+- **Verification After Re-Applying**:
+  - Send a `PUT` CORS preflight (`OPTIONS`) from origin `https://gadmaletechnologies.com` requesting `Access-Control-Request-Headers: content-type` (verified externally against `agency-os-media` after the `2026-12-06` ~`20:24 IST` dashboard update, followed by a successful browser upload reaching `READY` and attaching to a post):
+    - Must return HTTP **`204`** with response header **`Access-Control-Allow-Headers: content-type`** (returned `403` before the fix).
+- **Release Gate**:
+  - Docs-only change in `IMPLEMENTATION_STATUS.md`; do NOT merge until CI is green and independent review approves.
