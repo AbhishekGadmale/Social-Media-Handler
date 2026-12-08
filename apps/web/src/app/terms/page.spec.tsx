@@ -3,16 +3,29 @@ import TermsPage from './page';
 import { describe, it, expect } from 'vitest';
 
 describe('TermsPage', () => {
-  it('renders DRAFT status header and first heading', () => {
-    render(<TermsPage />);
+  it('renders published effective date, 11.3 hedge without lawyer flag, and no draft markers', () => {
+    const { container } = render(<TermsPage />);
 
     expect(
-      screen.getByRole('heading', { level: 1, name: 'Agency OS — Terms of Service (DRAFT)' }),
+      screen.getByRole('heading', { level: 1, name: 'Agency OS — Terms of Service' }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/DRAFT prepared 2026-11-10/i)).toBeInTheDocument();
+    expect(
+      screen.getByText('Effective 8 December 2026. Last updated 8 December 2026.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.',
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole('heading', { level: 2, name: '1. The service' }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/you may qualify as a "consumer" under the Consumer Protection Act, 2019/i),
+    ).toBeInTheDocument();
+
+    const text = container.textContent ?? '';
+    expect(text).not.toMatch(/draft|hostinger|\[effective date\]|\[last updated\]|\[to confirm\]|\[lawyer/i);
   });
 
   it('contains the exact operator line Gadmale Technologies', () => {

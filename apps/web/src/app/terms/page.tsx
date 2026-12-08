@@ -6,37 +6,17 @@ export default function TermsPage() {
       <div className="max-w-4xl mx-auto bg-white p-8 sm:p-12 rounded-lg shadow space-y-6 text-gray-800 leading-relaxed">
         <div className="border-b border-gray-200 pb-6">
           <h1 className="text-3xl font-bold tracking-tight text-gray-900">
-            Agency OS — Terms of Service (DRAFT)
+            Agency OS — Terms of Service
           </h1>
-          <div className="mt-4 p-4 rounded-md bg-amber-50 border border-amber-200 text-sm text-amber-900 space-y-2">
-            <p>
-              <strong>Status:</strong> DRAFT prepared 2026-11-10, updated 2026-11-11 (email, address, grievance officer, 7-day refund window filled per owner), updated 2026-11-25 (review findings applied 2026-11-25) from the legal research brief (<code>~/workspace/research_notes/agency-os-legal-terms-privacy-india-20261110-1423/report.md</code>). <strong>This is not legal advice; reviewed against Indian law by Muse on 2026-11-25 (not a lawyer).</strong> Do not publish until the effective date is filled at deploy.
-            </p>
-            <p>
-              <strong>Operator:</strong> Gadmale Technologies, a sole proprietorship registered in Maharashtra, India (Udyam-registered; GSTIN 27FAXPG3922D1ZI). Product name: <strong>Agency OS</strong>. Website: https://gadmaletechnologies.com.
-            </p>
-            <div>
-              <p className="font-semibold">Placeholders to fill before publishing (do not guess these):</p>
-              <ol className="list-decimal pl-5 mt-1 space-y-1">
-                <li>Business email — FILLED 2026-11-11: hello@gadmaletechnologies.com.</li>
-                <li>Registered address — FILLED 2026-11-11: Shihu, Tal-Pen, Dist-Raigad, Maharashtra, 402107, India. NOTE: PIN corrected 2026-11-25 per GST REG-06 certificate (402107); the owner had given 402106 on 2026-11-11.</li>
-                <li><code>[GRIEVANCE OFFICER]</code> — FILLED 2026-11-11: Abhishek Gadmale, proprietor, hello@gadmaletechnologies.com.</li>
-                <li>Refund window — FILLED 2026-11-11: 7 days (owner&apos;s choice; matches the pricing-table draft of 2026-10-09). Use 7 days identically here, in the Refund Policy, and on the pricing page.</li>
-                <li><code>[COURT CITY]</code> — FILLED 2026-11-25: Alibag, District Raigad, Maharashtra (district headquarters; seat of the District Court, Raigad–Alibag).</li>
-                <li><code>[GSTIN]</code> — <code>27FAXPG3922D1ZI</code> (GST registration completed 2026-11-17).</li>
-                <li><code>[EFFECTIVE DATE]</code> / <code>[LAST UPDATED]</code> — date of first publication (fill at deploy, planned 29 Nov 2026).</li>
-              </ol>
-            </div>
-            <p>
-              <strong>Review status (2026-11-25):</strong> the flagged items were reviewed against Indian law by Muse (not a lawyer — review findings applied 2026-11-25): liability cap set with a ₹1,000 floor (§11.1); tiered arbitration clause with consumer-forum carve-out (§14.2); founding-lock carve-out (§3.6); LinkedIn analytics design checked (§9.3 — export ban and 24h/48h caps verified against LinkedIn&apos;s docs); s.79 safe harbour not claimed; children&apos;s-data warranty (§1.3). Still open: effective date at deploy. SAC 998315 chosen on the statutory text on 2026-11-25 (no CA — the owner decided to proceed without one; all candidate codes are 18%, so a wrong classification would be a correction, not a tax demand). Cookie list verified against the web code (Privacy §10.2); LinkedIn 48-hour cap and IT Rules Rule 3 verified against the live sources on 2026-11-25.
-            </p>
-          </div>
+          <p className="mt-2 text-sm text-gray-600">
+            Effective 8 December 2026. Last updated 8 December 2026.
+          </p>
         </div>
 
         <section className="space-y-3">
           <h2 className="text-xl font-bold text-gray-900">1. The service</h2>
           <p>
-            1.1 Agency OS is a multi-tenant software-as-a-service for social media management: agencies and small teams connect their clients&apos; Facebook, Instagram, LinkedIn and YouTube accounts, and use Agency OS to schedule and publish posts and view analytics, at the agency&apos;s direction.
+            1.1 Agency OS (https://gadmaletechnologies.com) is operated by Gadmale Technologies, a sole proprietorship registered in Maharashtra, India, as a multi-tenant software-as-a-service for social media management: agencies and small teams connect their clients&apos; Facebook, Instagram, LinkedIn and YouTube accounts, and use Agency OS to schedule and publish posts and view analytics, at the agency&apos;s direction.
           </p>
           <p>
             1.2 We provide the software. We do not create, approve or own your content, and we are not your agency, your publisher of record, or a party to your relationship with your clients.
@@ -187,7 +167,7 @@ export default function TermsPage() {
             11.2 Nothing in this section excludes liability for fraud, wilful misconduct, intellectual-property infringement, breach of confidentiality, or anything that cannot be excluded by law.
           </p>
           <p>
-            11.3 If you are a sole proprietor buying Agency OS to earn a livelihood by self-employment, you may qualify as a &quot;consumer&quot; under the Consumer Protection Act, 2019, and a consumer-forum claim may not be limited by this clause. [LAWYER TO CONFIRM.]
+            11.3 If you are a sole proprietor buying Agency OS to earn a livelihood by self-employment, you may qualify as a &quot;consumer&quot; under the Consumer Protection Act, 2019, and a consumer-forum claim may not be limited by this clause.
           </p>
         </section>
 
@@ -232,7 +212,7 @@ export default function TermsPage() {
         </section>
 
         <div className="border-t border-gray-200 pt-6 text-sm text-gray-500 italic">
-          Draft only. Sources: research brief 2026-11-10 (§§1–8); review findings 2026-11-25 applied. Not legal advice; reviewed against Indian law by Muse (not a lawyer). Remaining before publication: effective date (fill at deploy).
+          Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.
         </div>
       </div>
     </div>

@@ -7001,3 +7001,40 @@ Config-only changes across 3 files with 0 application code modifications (strict
     - Must return HTTP **`204`** with response header **`Access-Control-Allow-Headers: content-type`** (returned `403` before the fix).
 - **Release Gate**:
   - Docs-only change in `IMPLEMENTATION_STATUS.md`; do NOT merge until CI is green and independent review approves.
+
+## 104. Remove DRAFT Status and Publish Effective Date on Public Policy Pages (2026-12-08)
+
+- **Branch / Base / Commit**:
+  - Branch: `fix/remove-policy-draft-status`
+  - Base `main`: `fd20c51df14c81721caeeafd6541882ace911d7e`
+  - Code commit: `11d84ff464941e2bbc8ce7422594b2c470adf0e5`
+  - PR head at approval: pending independent review *(awaiting CI and independent review)*
+- **Files Changed**:
+  - `apps/web/src/app/privacy/page.tsx`:
+    - Title updated from `Agency OS — Privacy Policy (DRAFT)` to `Agency OS — Privacy Policy`.
+    - Replaced the internal amber drafting-notes block (`Status`, `Data fiduciary` note, `Placeholders filled`, `Key dates`) with `Effective 8 December 2026. Last updated 8 December 2026.`; retained substantive facts (sole proprietorship registration / Udyam / GSTIN `27FAXPG3922D1ZI` in §1.1, and DPDP Rules `13 November 2025` commencement notification / `13 May 2027` core-duties date / IT Act s.43A + SPDI Rules 2011 interim framework as plain sentence §1.4 without draft phrasing).
+    - Hosting table (§4.1): changed `Hostinger VPS (Mumbai, India)` to `Getwebup VPS (Noida, India)`; Cloudflare R2 `(location automatic)` unchanged.
+    - §10.4: removed `[LAWYER IF WE LATER TARGET OUTSIDE INDIA.]`, keeping the GDPR/ePrivacy sentence intact.
+    - §12.3: updated to grievance-first wording (`raise your grievance with us first at hello@gadmaletechnologies.com (we acknowledge within 48 hours); if unresolved, you may complain to the Data Protection Board of India once its complaint process is published — we will add the Board's route here when it is available.`).
+    - Footer: replaced the `Draft only...` / sources note with `Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.`.
+    - Left Privacy §7 DPDP retention table (`30 days` grace period) untouched per scope.
+  - `apps/web/src/app/terms/page.tsx`:
+    - Title updated from `Agency OS — Terms of Service (DRAFT)` to `Agency OS — Terms of Service`.
+    - Replaced the internal amber drafting-notes block and placeholder checklist with `Effective 8 December 2026. Last updated 8 December 2026.`, preserving website/sole-proprietorship operator framing cleanly in §1.1.
+    - §11.3: removed `[LAWYER TO CONFIRM.]`, keeping the `"may qualify..."` Consumer Protection Act, 2019 clause intact.
+    - Footer: replaced with `Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.`.
+  - `apps/web/src/app/refund-cancellation/page.tsx`:
+    - Title updated from `Agency OS — Refund & Cancellation Policy (DRAFT)` to `Agency OS — Refund & Cancellation Policy`.
+    - Replaced the internal amber drafting-notes block with `Effective 8 December 2026. Last updated 8 December 2026.`, keeping operator contact details and the "no statutory cooling-off period; 7-day refund window in §2 is our contractual promise" fact cleanly in §1.
+    - Footer: replaced with `Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.`.
+  - `apps/web/src/app/privacy/page.spec.tsx`, `apps/web/src/app/terms/page.spec.tsx`, `apps/web/src/app/refund-cancellation/page.spec.tsx`:
+    - Updated tests (previously asserting `(DRAFT)` and `DRAFT prepared 2026-11-10`) to assert published titles, `Effective 8 December 2026. Last updated 8 December 2026.`, footer limitation line, `Getwebup VPS (Noida, India)`, grievance-first §12.3, kept §11.3 `"may qualify"`, preserved §7 retention row, and zero rendered `draft`, `Hostinger`, `[EFFECTIVE DATE]`, `[LAST UPDATED]`, `[TO CONFIRM]`, or `[LAWYER` text.
+  - `IMPLEMENTATION_STATUS.md`: Added this §104 record.
+- **Explicitly Untouched**:
+  - `apps/web/src/app/data-deletion/page.tsx`, Privacy §7 retention table (`30 days`), `apps/web/src/content/legal/*.md`, `agency-os-dpa-DRAFT.md`, backend/worker code, compose files, and `.env.example`.
+- **Verification**:
+  - `Select-String` across `privacy/page.tsx`, `terms/page.tsx`, `refund-cancellation/page.tsx` for `draft|[EFFECTIVE DATE]|[LAST UPDATED]|[TO CONFIRM|[LAWYER|Hostinger`: exited `0`, zero matches.
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 358/358 tests PASS** (`privacy/page.spec.tsx` `1/1`, `terms/page.spec.tsx` `4/4`, `refund-cancellation/page.spec.tsx` `1/1`).
+  - `pnpm turbo run lint --filter=@agency-os/web`: exited `0`, **2/2 tasks successful (`0` errors)**; `pnpm turbo run typecheck --filter=@agency-os/web...`: exited `0`, **2/2 tasks successful**; `pnpm turbo run build --filter=@agency-os/web`: exited `0`, **2/2 tasks successful** (static routes `/privacy`, `/terms`, `/refund-cancellation` generated; inspected built `.html` outputs confirming `Effective 8 December 2026` rendered and zero forbidden strings on all 3 pages).
+- **Release Gate**:
+  - Do NOT merge until 6/6 CI is green on PR head and independent review approves.
