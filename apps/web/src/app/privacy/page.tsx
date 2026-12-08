@@ -6,34 +6,26 @@ export default function PrivacyPage() {
       <div className="max-w-4xl mx-auto bg-white p-8 sm:p-12 rounded-lg shadow space-y-6 text-gray-800 leading-relaxed">
         <div className="border-b border-gray-200 pb-6">
           <h1 className="text-3xl font-bold tracking-tight text-gray-900">
-            Agency OS — Privacy Policy (DRAFT)
+            Agency OS — Privacy Policy
           </h1>
-          <div className="mt-4 p-4 rounded-md bg-amber-50 border border-amber-200 text-sm text-amber-900 space-y-2">
-            <p>
-              <strong>Status:</strong> DRAFT prepared 2026-11-10, updated 2026-11-11 (email, address, grievance officer filled per owner), updated 2026-11-25 (review findings applied 2026-11-25) from the legal research brief (<code>~/workspace/research_notes/agency-os-legal-terms-privacy-india-20261110-1423/report.md</code>). <strong>This is not legal advice; reviewed against Indian law by Muse on 2026-11-25 (not a lawyer).</strong> Do not publish until the effective date is filled at deploy.
-            </p>
-            <p>
-              <strong>Data fiduciary:</strong> Gadmale Technologies, a sole proprietorship, Maharashtra, India (Udyam-registered; GSTIN 27FAXPG3922D1ZI). Product: <strong>Agency OS</strong>. Contact: <code>hello@gadmaletechnologies.com</code>. Phone: +91 86248 14650. Address: <code>Shihu, Tal-Pen, Dist-Raigad, Maharashtra, 402107, India</code>.
-            </p>
-            <p>
-              <strong>Placeholders filled 2026-11-11:</strong> business email (hello@gadmaletechnologies.com), address (Shihu, Tal-Pen, Dist-Raigad, Maharashtra, 402107, India), grievance officer (Abhishek Gadmale, hello@gadmaletechnologies.com). <strong>Filled 2026-11-25:</strong> hosting region (Mumbai VPS + R2), business phone (+91 86248 14650). <strong>Still open:</strong> <code>[EFFECTIVE DATE]</code> (fill at deploy). Cookie list filled 2026-11-25 after a check against the web code.
-            </p>
-            <p>
-              <strong>Key dates from the research:</strong> the DPDP Act, 2023 was enacted on 11 August 2023; the DPDP Rules, 2025 and the Act&apos;s commencement notification were issued on 13 November 2025, with the core fiduciary duties (notice, consent, rights, breach notification, retention) coming into force <strong>13 May 2027</strong>. Until then, the IT Act 2000 s.43A and the SPDI Rules 2011 remain the operative privacy regime. This policy is drafted to work under both.
-            </p>
-          </div>
+          <p className="mt-2 text-sm text-gray-600">
+            Effective 8 December 2026. Last updated 8 December 2026.
+          </p>
         </div>
 
         <section className="space-y-3">
           <h2 className="text-xl font-bold text-gray-900">1. Who we are and what this policy covers</h2>
           <p>
-            1.1 Gadmale Technologies (&quot;we&quot;, &quot;us&quot;) operates Agency OS, a multi-tenant SaaS for social media management. This policy explains what personal data we collect, why, who we share it with, how long we keep it, and your rights.
+            1.1 Gadmale Technologies (&quot;we&quot;, &quot;us&quot;), a sole proprietorship registered in Maharashtra, India (Udyam-registered; GSTIN 27FAXPG3922D1ZI), operates Agency OS, a multi-tenant SaaS for social media management. This policy explains what personal data we collect, why, who we share it with, how long we keep it, and your rights.
           </p>
           <p>
             1.2 <strong>Our two roles.</strong> For data we determine the purpose of — our account holders&apos; and their staff&apos;s data, website visitors, billing contacts — we are a <strong>Data Fiduciary</strong> under the DPDP Act. For data belonging to your clients (for example a client&apos;s Page followers or commenters) and content you manage for them, we are likely a <strong>Data Processor</strong> acting on your instructions, and you are the fiduciary for that data. A short Data Processing Addendum (DPA) is available on request for agency customers — it covers purpose, security, sub-processors, breach notice, deletion/return on termination, and audit assistance. The role mapping above stands.
           </p>
           <p>
             1.3 This policy is not the DPDP consent notice. At sign-up we give you a separate, short, standalone notice (in plain language) listing the data we collect, the specific purpose, and how to withdraw consent and complain. This policy mirrors that notice and links to it. Consent is never bundled into the Terms, and we do not use pre-ticked boxes.
+          </p>
+          <p>
+            1.4 Under the Digital Personal Data Protection (DPDP) Act, 2023 and the DPDP Rules, 2025 (commencement notified 13 November 2025), the core fiduciary duties (notice, consent, rights, breach notification, and retention) take effect on 13 May 2027; until then, Section 43A of the Information Technology Act, 2000 and the SPDI Rules, 2011 remain the operative privacy framework, and this policy applies under both regimes.
           </p>
         </section>
 
@@ -129,7 +121,7 @@ export default function PrivacyPage() {
                 <tr>
                   <td className="px-4 py-2 border font-medium">Hosting provider (VPS + object storage)</td>
                   <td className="px-4 py-2 border">Runs the app and stores your data</td>
-                  <td className="px-4 py-2 border">Hostinger VPS (Mumbai, India) for the application and database; Cloudflare R2 object storage (location automatic) for media</td>
+                  <td className="px-4 py-2 border">Getwebup VPS (Noida, India) for the application and database; Cloudflare R2 object storage (location automatic) for media</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-2 border font-medium">Razorpay (Razorpay Payments Pvt Ltd)</td>
@@ -331,7 +323,7 @@ export default function PrivacyPage() {
             10.3 Strictly necessary cookies (login/session, security, load-balancing) do not need consent. Analytics and marketing tags are blocked until you consent. You can withdraw consent at any time via the cookie-settings control or your browser settings.
           </p>
           <p>
-            10.4 If an EU/UK visitor signs up or is targeted, GDPR/ePrivacy rules apply separately — this policy&apos;s Indian cookie banner does not satisfy GDPR. [LAWYER IF WE LATER TARGET OUTSIDE INDIA.]
+            10.4 If an EU/UK visitor signs up or is targeted, GDPR/ePrivacy rules apply separately — this policy&apos;s Indian cookie banner does not satisfy GDPR.
           </p>
         </section>
 
@@ -351,12 +343,12 @@ export default function PrivacyPage() {
             12.2 <strong>Grievance / data-protection contact:</strong> <code>Abhishek Gadmale, proprietor</code>, <code>hello@gadmaletechnologies.com</code>, +91 86248 14650. Acknowledgement within 48 hours; response within one month (DPDP ceiling: 90 days).
           </p>
           <p>
-            12.3 Complaints to the regulator: Data Protection Board of India — route and details to be added when the Board publishes its complaint process. [TO CONFIRM at publication.]
+            12.3 Complaints to the regulator: raise your grievance with us first at hello@gadmaletechnologies.com (we acknowledge within 48 hours); if unresolved, you may complain to the Data Protection Board of India once its complaint process is published — we will add the Board&apos;s route here when it is available.
           </p>
         </section>
 
         <div className="border-t border-gray-200 pt-6 text-sm text-gray-500 italic">
-          Draft only. Sources: research brief 2026-11-10 (§§1–8); review findings 2026-11-25 applied. Not legal advice; reviewed against Indian law by Muse (not a lawyer). Remaining before publication: effective date (fill at deploy). Rule 3 of the IT (Intermediary Guidelines) Rules, 2021 verified against meity.gov.in (updated 6.4.2023) on 2026-11-25; cookie list verified against the web code; SAC 998315 chosen on the statutory text (no CA).
+          Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.
         </div>
       </div>
     </div>

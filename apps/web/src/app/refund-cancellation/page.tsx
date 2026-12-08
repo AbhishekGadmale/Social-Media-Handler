@@ -6,25 +6,20 @@ export default function RefundCancellationPage() {
       <div className="max-w-4xl mx-auto bg-white p-8 sm:p-12 rounded-lg shadow space-y-6 text-gray-800 leading-relaxed">
         <div className="border-b border-gray-200 pb-6">
           <h1 className="text-3xl font-bold tracking-tight text-gray-900">
-            Agency OS — Refund &amp; Cancellation Policy (DRAFT)
+            Agency OS — Refund &amp; Cancellation Policy
           </h1>
-          <div className="mt-4 p-4 rounded-md bg-amber-50 border border-amber-200 text-sm text-amber-900 space-y-2">
-            <p>
-              <strong>Status:</strong> DRAFT prepared 2026-11-10, updated 2026-11-11 (email, address, 7-day refund window filled per owner), updated 2026-11-25 (review findings applied 2026-11-25). Razorpay requires this as a <strong>standalone published page</strong> with timelines — it must exist on the live website before merchant activation, alongside the Terms of Service and Privacy Policy. <strong>Not legal advice; reviewed against Indian law by Muse on 2026-11-25 (not a lawyer).</strong>
-            </p>
-            <p>
-              <strong>Operator:</strong> Gadmale Technologies, sole proprietorship, Maharashtra, India. Contact: <code>hello@gadmaletechnologies.com</code>. Phone: +91 86248 14650. Address: <code>Shihu, Tal-Pen, Dist-Raigad, Maharashtra, 402107, India</code>.
-            </p>
-            <p>
-              <strong>Refund window decided 2026-11-11: 7 days</strong> (owner&apos;s choice; matches the pricing-table draft of 2026-10-09). Use 7 days identically here, in the Terms (§5), and on the pricing page. There is <strong>no statutory cooling-off period</strong> for digital subscriptions in India — this window is our own contractual promise.
-            </p>
-          </div>
+          <p className="mt-2 text-sm text-gray-600">
+            Effective 8 December 2026. Last updated 8 December 2026.
+          </p>
         </div>
 
         <section className="space-y-3">
           <h2 className="text-xl font-bold text-gray-900">1. Free trial — no charge, no refund needed</h2>
           <p>
-            New workspaces get a 14-day free trial with full Agency entitlements and no card required. Nothing is charged during or at the end of the trial, and the trial ends automatically. Trial accounts are not eligible for refunds.
+            Gadmale Technologies, a sole proprietorship in Maharashtra, India (contact: <code>hello@gadmaletechnologies.com</code>, +91 86248 14650; address: <code>Shihu, Tal-Pen, Dist-Raigad, Maharashtra, 402107, India</code>), operates Agency OS. New workspaces get a 14-day free trial with full Agency entitlements and no card required. Nothing is charged during or at the end of the trial, and the trial ends automatically. Trial accounts are not eligible for refunds.
+          </p>
+          <p>
+            There is no statutory cooling-off period for digital subscriptions in India; the 7-day refund window in §2 is our contractual promise.
           </p>
         </section>
 
@@ -85,7 +80,7 @@ export default function RefundCancellationPage() {
         </section>
 
         <div className="border-t border-gray-200 pt-6 text-sm text-gray-500 italic">
-          Draft only. Sources: research brief 2026-11-10 (§§3, 4, 5, 7); review findings 2026-11-25 applied. Not legal advice; reviewed against Indian law by Muse (not a lawyer). Remaining before publication: effective date (fill at deploy).
+          Not legal advice; reviewed against Indian law by Muse (not a lawyer). Effective 8 December 2026.
         </div>
       </div>
     </div>
