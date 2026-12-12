@@ -7038,3 +7038,29 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - `pnpm turbo run lint --filter=@agency-os/web`: exited `0`, **2/2 tasks successful (`0` errors)**; `pnpm turbo run typecheck --filter=@agency-os/web...`: exited `0`, **2/2 tasks successful**; `pnpm turbo run build --filter=@agency-os/web`: exited `0`, **2/2 tasks successful** (static routes `/privacy`, `/terms`, `/refund-cancellation` generated; inspected built `.html` outputs confirming `Effective 8 December 2026` rendered and zero forbidden strings on all 3 pages).
 - **Release Gate**:
   - Do NOT merge until 6/6 CI is green on PR head and independent review approves.
+
+## 105. Add `restart: unless-stopped` Policies to Long-Running Compose Services (2026-12-12)
+
+- **Branch / Base / Code Commits**:
+  - Branch: `fix/compose-restart-policy`
+  - Base `main`: `0873e9b046517e8d4a44bc9cb85045e9b5255a5b`
+  - Code commits: `6a067cab2928f3189e0f653023f7ccc29fb52737` (`docker-compose.yml`), `4a848e36d31a471dfb2539bac4c8a19763517ef1` (`docker-compose.staging.yml`)
+- **Outage & Root Cause (2026-12-11–12)**:
+  - On `2026-12-11 01:17 IST`, the production VPS rebooted automatically after an unattended kernel update.
+  - Docker restarted on boot, but because no service in `docker-compose.yml` or `docker-compose.staging.yml` declared a `restart` policy, every container remained exited and `gadmaletechnologies.com` returned Cloudflare `502` for `~36` hours until spotted manually.
+  - **Live VPS stopgap**: applied `docker update --restart unless-stopped` directly on the five running containers; that stopgap is lost whenever `docker compose` recreates containers.
+- **Changes Made**:
+  - `docker-compose.yml` (`+6/-0`):
+    - Added `restart: unless-stopped` to the six long-running services: `postgres`, `redis`, `minio`, `api`, `worker`, and `web`.
+    - Deliberately left `migration` and `minio-create-bucket` with **no** `restart` policy because they are one-shot setup/migration jobs that must exit cleanly rather than loop.
+  - `docker-compose.staging.yml` (`+7/-0`):
+    - Added `restart: unless-stopped` to all seven long-running services defined in standalone/overlay staging config: `postgres`, `redis`, `minio`, `api`, `worker`, `web`, and `ingress`.
+    - Deliberately left `migration` and `minio-create-bucket` with **no** `restart` policy.
+  - Selected `unless-stopped` (rather than `always`) so intentional maintenance stops (`docker compose stop` / `docker compose down`) remain stopped across daemon restarts.
+  - Zero other compose changes: override file, `environment`, `ports`, `healthcheck`, and `sysctls` untouched. *(Note: placed in root `IMPLEMENTATION_STATUS.md` following §104 rather than legacy `docs/IMPLEMENTATION_STATUS.md`.)*
+- **Verification**:
+  - `docker compose config` & `docker compose --profile local config`: exited `0`, showing `restart: unless-stopped` on `postgres`, `redis`, `minio`, `api`, `worker`, and `web`, and zero `restart` keys on `migration` or `minio-create-bucket`.
+  - `docker compose -f docker-compose.staging.yml config` & `docker compose -f docker-compose.yml -f docker-compose.staging.yml config`: exited `0`, showing `restart: unless-stopped` on `postgres`, `redis`, `minio`, `api`, `worker`, `web`, and `ingress`, and zero `restart` keys on `migration` or `minio-create-bucket`.
+  - `pnpm --filter @agency-os/api test src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 25/25 tests PASS** (`Docker daemon not accessible` skipped runtime `nginx -t` container test).
+  - Local `docker compose up -d`: Docker Desktop daemon (`npipe:////./pipe/dockerDesktopLinuxEngine`) is not running on this Windows host; live `docker compose up -d` boot and `api` `/api/health/ready` readiness check run in GitHub Actions CI (`Docker Build & Smoke Test`).
+PR head at approval: 4a848e36d31a471dfb2539bac4c8a19763517ef1 *(fix commit HEAD prior to this §105 docs update; if the merge-approved head shifts after review/docs commits, update to the head SHA that actually merges)*
