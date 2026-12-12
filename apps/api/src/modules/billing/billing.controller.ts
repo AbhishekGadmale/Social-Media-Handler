@@ -45,6 +45,7 @@ export class BillingController {
   async handleWebhook(
     @Req() req: Request & { rawBody?: Buffer },
     @Headers('x-razorpay-signature') signature?: string,
+    @Headers('x-razorpay-event-id') eventIdHeader?: string,
   ) {
     if (!signature) {
       this.logger.warn('Rejected webhook: missing x-razorpay-signature header');
@@ -80,7 +81,16 @@ export class BillingController {
 
     const payload =
       typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    const result = await this.billingService.processWebhook(payload);
+    const resolvedHeaderEventId =
+      eventIdHeader ??
+      (typeof req.headers?.['x-razorpay-event-id'] === 'string'
+        ? req.headers['x-razorpay-event-id']
+        : undefined);
+    const normalizedPayload =
+      !payload?.id && resolvedHeaderEventId
+        ? { ...payload, id: resolvedHeaderEventId }
+        : payload;
+    const result = await this.billingService.processWebhook(normalizedPayload);
 
     return {
       status: 'ok',

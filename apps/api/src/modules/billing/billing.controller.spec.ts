@@ -104,6 +104,44 @@ describe('BillingController', () => {
       );
       expect(response).toEqual({ status: 'ok', eventId: 'event_test_123' });
     });
+
+    it('falls back to x-razorpay-event-id header when live Razorpay payload omits top-level id', async () => {
+      const livePayload = {
+        entity: 'event',
+        account_id: 'acc_live_123',
+        event: 'subscription.charged',
+        contains: ['subscription', 'payment'],
+        payload: {},
+        created_at: 1734000000,
+      };
+      const liveRaw = JSON.stringify(livePayload);
+      razorpayServiceMock.verifyWebhookSignature.mockReturnValue(true);
+      billingServiceMock.processWebhook.mockResolvedValue({
+        processed: true,
+        eventId: 'evt_header_987',
+      });
+
+      const mockReq = {
+        rawBody: Buffer.from(liveRaw),
+        body: livePayload,
+        headers: {
+          'x-razorpay-signature': validSignature,
+          'x-razorpay-event-id': 'evt_header_987',
+        },
+      } as any;
+
+      const response = await controller.handleWebhook(
+        mockReq,
+        validSignature,
+        'evt_header_987',
+      );
+
+      expect(billingServiceMock.processWebhook).toHaveBeenCalledWith({
+        ...livePayload,
+        id: 'evt_header_987',
+      });
+      expect(response).toEqual({ status: 'ok', eventId: 'evt_header_987' });
+    });
   });
 
   describe('GET /api/v1/workspaces/:workspaceId/billing', () => {

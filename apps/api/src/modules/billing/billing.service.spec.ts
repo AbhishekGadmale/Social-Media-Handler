@@ -703,6 +703,45 @@ describe('BillingService', () => {
         }),
       );
     });
+
+    it('processes live webhook payload without top-level event.id by updating via generated row id', async () => {
+      const noIdEvent = {
+        entity: 'event',
+        event: 'subscription.authenticated',
+        payload: {
+          subscription: {
+            entity: {
+              id: 'sub_rzp_live_1',
+              status: 'authenticated',
+              current_start: 1700000000,
+              current_end: 1702592000,
+            },
+          },
+        },
+      };
+
+      prismaMock.webhookEvent.create.mockResolvedValue({
+        id: 'generated-wh-row',
+        eventId: null,
+        provider: 'RAZORPAY',
+        processed: false,
+      });
+      prismaMock.subscription.findFirst.mockResolvedValue({
+        id: 'sub-1',
+        workspaceId: mockWorkspaceId,
+        razorpaySubscriptionId: 'sub_rzp_live_1',
+      });
+
+      const result = await service.processWebhook(noIdEvent);
+
+      expect(result.processed).toBe(true);
+      expect(result.eventId).toEqual(expect.any(String));
+      expect(prismaMock.webhookEvent.findUnique).not.toHaveBeenCalled();
+      expect(prismaMock.webhookEvent.update).toHaveBeenCalledWith({
+        where: { id: expect.any(String) },
+        data: { processed: true },
+      });
+    });
   });
 
   describe('getPlansWithAvailability', () => {

@@ -7064,3 +7064,58 @@ Config-only changes across 3 files with 0 application code modifications (strict
   - `pnpm --filter @agency-os/api test src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 25/25 tests PASS** (`Docker daemon not accessible` skipped runtime `nginx -t` container test).
   - Local `docker compose up -d`: Docker Desktop daemon (`npipe:////./pipe/dockerDesktopLinuxEngine`) is not running on this Windows host; live `docker compose up -d` boot and `api` `/api/health/ready` readiness check run in GitHub Actions CI (`Docker Build & Smoke Test`).
 PR head at approval: 4a848e36d31a471dfb2539bac4c8a19763517ef1 *(fix commit HEAD prior to this §105 docs update; if the merge-approved head shifts after review/docs commits, update to the head SHA that actually merges)*
+
+## 106. Razorpay Go-Live Readiness Audit & Webhook/GSTIN Fixes (2026-12-12)
+
+- **Branch / Base / Code Commit**:
+  - Branch: `chore/razorpay-go-live-readiness`
+  - Base `main`: `d2148a609fbcb07bc7886723ea8965cc18ad78ff`
+  - Code/config fix commit (`git rev-parse HEAD` prior to docs commit): `19b7c44943644aaec264e12241ee9bba1550183c`
+- **Audit Summary (No New Payment Flow Built — Existing Subscription + Hosted `short_url` + Webhook Flow Preserved)**:
+  1. **Test-mode assumptions & env fallbacks**:
+     - Application billing/subscription runtime logic (`billing.service.ts`, `razorpay.service.ts`, `billing.config.ts`) contains zero `rzp_test` vs `rzp_live` conditional branches and zero hardcoded live keys.
+     - `apps/api/src/modules/billing/billing.config.ts` line 6 retains a legacy comment (`Credentials: Test mode only, key/secret never logged.`).
+     - `validateBillingConfig()` throws at API boot in `NODE_ENV === 'production'` if `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, or `RAZORPAY_WEBHOOK_SECRET` is empty/whitespace; outside production it defaults to dummy placeholders (`rzp_test_dummy_key_id`, `dummy_razorpay_secret`, `dummy_webhook_secret_12345`).
+     - **Operational hazards noted**: (a) Both `docker-compose.yml` and `docker-compose.staging.yml` define `:-` dummy fallbacks on `RAZORPAY_*` for `api` and `worker`, so omitting real values in VPS `.env` passes `validateBillingConfig()`'s non-empty check with dummy strings unless explicitly overridden; (b) `BillingService.seedPlans()` skips `razorpayService.createPlan` if `Plan.razorpayPlanId` / `Plan.razorpayAnnualPlanId` are non-null (and falls back to synthetic `plan_*_fallback` strings on API errors), so any DB rows previously seeded under test keys must have `"razorpayPlanId"` and `"razorpayAnnualPlanId"` cleared before the first live subscribe.
+  2. **Plan provisioning (`razorpay.service.ts` `plans.create` vs `billing.config.ts` `PLANS`)**:
+     - Verified `seedPlans()` creates monthly (`period: 'monthly', interval: 1`) and annual (`period: 'yearly', interval: 1`) INR Razorpay Plans with exact GST-inclusive paise amounts from `PLANS`:
+       - `SOLO`: `49900` (`₹499`/mo), `499000` (`₹4,990`/yr) — 1 seat, 5 social accounts
+       - `STUDIO`: `99900` (`₹999`/mo), `999000` (`₹9,990`/yr) — 3 seats, 15 social accounts
+       - `AGENCY`: `399900` (`₹3,999`/mo), `3999000` (`₹39,990`/yr) — 10 seats, 30 social accounts
+       - `AGENCY_FOUNDING`: `299900` (`₹2,999`/mo), `2999000` (`₹29,990`/yr) — 10 seats, 30 social accounts (`isFounding: true`, 50-slot founding cap)
+     - `createSubscription` passes `totalCount: isAnnual ? 10 : 120`, `customerNotify: 1`, and `notes: { workspaceId, planCode, interval }`.
+  3. **Public webhook endpoint & complete event list**:
+     - Endpoint: `POST /api/v1/billing/webhook` (public `https://api.gadmaletechnologies.com/api/v1/billing/webhook` via NGINX `location /api`), unguarded by `AuthGuard`/CSRF, verified via HMAC-SHA256 (`crypto.timingSafeEqual`) over `req.rawBody` (`NEST_APP_OPTIONS.rawBody: true`) using `x-razorpay-signature` and `RAZORPAY_WEBHOOK_SECRET`. (Subject to global `ThrottlerGuard` baseline `100` req / `60s`.)
+     - Events switched in `BillingService.processWebhook`:
+       1. `subscription.authenticated` → sets `ACTIVE` and period bounds (`currentPeriodStart`, `currentPeriodEnd`)
+       2. `subscription.charged` → sets `ACTIVE`, updates period bounds, records 18% GST-split `Invoice` row (`recordChargedInvoice` + `getGstin()`) when `payload.payment.entity.amount` is present
+       3. `subscription.halted` → sets `HALTED`
+       4. `subscription.cancelled` → sets `CANCELLED` and clears `isFounding: false`
+       5. `subscription.completed` → sets `EXPIRED`
+       6. `subscription.expired` → sets `EXPIRED`
+       7. `payment.failed` → sets `PAST_DUE` (when not `HALTED`) and emails dunning notice (`sendDunningEmail`) to workspace `OWNER`
+     - Unhandled event types log and mark `WebhookEvent.processed = true`.
+  4. **End-to-end `short_url` subscribe → hosted page → return flow**:
+     - `apps/web/src/app/[workspaceId]/billing/page.tsx` `handleSubscribe` POSTs `workspaces/${workspaceId}/billing/subscribe`, extracts `res.short_url || res.shortUrl`, and redirects via `window.location.assign(redirectUrl)`. Local DB status stays `TRIAL` until webhook delivery.
+     - Upon return: `?payment=processing` or `?razorpay_payment_id=...` renders `data-testid="banner-payment-processing"` (`"Payment processing — awaiting gateway confirmation"`) alongside `banner-trial` until webhook confirmation; standard Razorpay Subscriptions `short_url` only appends those params if configured in Razorpay Dashboard hosted-page redirect settings, otherwise reload/focus shows `banner-trial` until `subscription.authenticated` / `subscription.charged` flips status to `ACTIVE`.
+- **Genuine Defects Fixed & Config Updates**:
+  1. **`.env.example`** (`+9/-0`): Added dummy placeholders `RAZORPAY_KEY_ID="rzp_test_dummy_key_id"`, `RAZORPAY_KEY_SECRET="dummy-razorpay-key-secret"`, `RAZORPAY_WEBHOOK_SECRET="dummy-razorpay-webhook-secret"`, and commented `# GSTIN="27XXXXXXXXXXXXX"`. Zero real secrets stored in repo.
+  2. **Webhook idempotency without top-level body `id`** (`apps/api/src/modules/billing/billing.controller.ts`, `apps/api/src/modules/billing/billing.service.ts`):
+     - Live Razorpay webhook JSON bodies omit a top-level `id` field and supply the unique delivery ID in HTTP header `x-razorpay-event-id`. Previously `processWebhook` passed `event.id` (`undefined`) into Prisma `findUnique({ where: { eventId: event.id } })` and `update({ where: { eventId: event.id } })`, causing `PrismaClientValidationError` on every real Razorpay delivery.
+     - Updated `BillingController.handleWebhook` to read `x-razorpay-event-id` into `normalizedPayload.id` when body `id` is absent, and updated `BillingService.processWebhook` (`RazorpayWebhookPayload.id?: string`) to skip `eventId` lookups/updates and update via generated `rowId` when `resolvedEventId === null`.
+     - Added regression tests in `apps/api/src/modules/billing/billing.controller.spec.ts`, `apps/api/src/modules/billing/billing.service.spec.ts`, and `apps/api/test/billing.e2e-spec.ts`.
+  3. **`GSTIN` env pass-through on `api` service** (`docker-compose.yml`, `docker-compose.staging.yml`):
+     - `BillingService.recordChargedInvoice()` calls `getGstin()` inside the `subscription.charged` `$transaction`, and `getGstin()` throws in `NODE_ENV === 'production'` when `GSTIN` is missing/blank — which would roll back `TRIAL → ACTIVE` transitions with HTTP 500 because neither compose file forwarded `GSTIN` to `api`. Added `GSTIN: ${GSTIN:-}` to `services.api.environment` in both compose files.
+- **Manual Go-Live Steps (Outside Repo — Operator Action Required)**:
+  - Set live `RAZORPAY_KEY_ID` (`rzp_live_...`), `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `GSTIN` in VPS `.env`, then recreate `api` (and `worker` for `RAZORPAY_*`). Never commit live secrets to the repository.
+  - Register `https://api.gadmaletechnologies.com/api/v1/billing/webhook` in Razorpay Dashboard (Live Mode → Webhooks) with the matching `RAZORPAY_WEBHOOK_SECRET` and enable all 7 events listed above.
+  - If the live database holds any `Plan` rows previously seeded with `rzp_test_*` keys, clear `"razorpayPlanId"` and `"razorpayAnnualPlanId"` to `NULL` before the first live subscribe so `seedPlans()` creates live Razorpay Plans.
+- **Verification**:
+  - `pnpm --filter @agency-os/api test src/modules/billing`: exited `0`, **8/8 test files, 95/95 tests PASS** (after final edit).
+  - `pnpm --filter @agency-os/api test src/config/staging-deployment.spec.ts`: exited `0`, **1/1 test file, 25/25 tests PASS** (`Docker daemon not accessible` skipped runtime `nginx -t` container test).
+  - `pnpm --filter @agency-os/web test 'src/app/[workspaceId]/billing/page.spec.tsx'`: exited `0`, **1/1 test file, 11/11 tests PASS**.
+  - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+  - `docker compose --env-file .env.example config` and `docker compose -f docker-compose.staging.yml` (standalone & overlay) config checks: exited `0`, verifying `GSTIN` + `RAZORPAY_*` resolution on `api`.
+  - Live API E2E tests (`apps/api/test/billing.e2e-spec.ts` against Postgres/Redis) run in GitHub Actions CI (`API E2E Tests`).
+PR head at approval: 19b7c44943644aaec264e12241ee9bba1550183c *(code/config fix commit HEAD prior to this §106 docs commit; update to the merge-approved head SHA if shifted)*
