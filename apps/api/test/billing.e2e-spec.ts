@@ -213,6 +213,61 @@ describe('BillingController (e2e)', () => {
 
       expect(res2.body.duplicate).toBe(true);
     });
+
+    it('accepts real Razorpay webhook without top-level body id and deduplicates via x-razorpay-event-id header', async () => {
+      const headerEventId = `evt_hdr_${Date.now()}`;
+      const livePayload = {
+        entity: 'event',
+        account_id: 'acc_live_test',
+        event: 'subscription.charged',
+        contains: ['subscription', 'payment'],
+        payload: {
+          subscription: {
+            entity: {
+              id: 'sub_test_hdr_only_123',
+              status: 'active',
+              current_start: Math.floor(Date.now() / 1000),
+              current_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+            },
+          },
+          payment: {
+            entity: {
+              id: `pay_hdr_${Date.now()}`,
+              amount: 49900,
+              status: 'captured',
+            },
+          },
+        },
+        created_at: Math.floor(Date.now() / 1000),
+      };
+
+      const rawBody = JSON.stringify(livePayload);
+      const signature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawBody)
+        .digest('hex');
+
+      const res1 = await request(app.getHttpServer())
+        .post('/api/v1/billing/webhook')
+        .set('x-razorpay-signature', signature)
+        .set('x-razorpay-event-id', headerEventId)
+        .set('Content-Type', 'application/json')
+        .send(rawBody)
+        .expect(200);
+
+      expect(res1.body.status).toBe('ok');
+      expect(res1.body.eventId).toBe(headerEventId);
+
+      const res2 = await request(app.getHttpServer())
+        .post('/api/v1/billing/webhook')
+        .set('x-razorpay-signature', signature)
+        .set('x-razorpay-event-id', headerEventId)
+        .set('Content-Type', 'application/json')
+        .send(rawBody)
+        .expect(200);
+
+      expect(res2.body.duplicate).toBe(true);
+    });
   });
 
   describe('Subscription Lifecycle & Razorpay Integration [F2, F5]', () => {

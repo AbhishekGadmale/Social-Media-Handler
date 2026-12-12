@@ -33,7 +33,7 @@ export interface RecordChargedInvoiceInput {
 }
 
 export interface RazorpayWebhookPayload {
-  id: string;
+  id?: string;
   entity: string;
   event: string;
   contains?: string[];
@@ -589,13 +589,19 @@ export class BillingService {
     duplicate?: boolean;
     eventId: string;
   }> {
+    const rowId = generateId();
+    const resolvedEventId =
+      typeof event.id === 'string' && event.id.trim().length > 0
+        ? event.id.trim()
+        : null;
+
     // 1. Idempotency Check & Atomic claim
     let duplicate = false;
     try {
       await this.prisma.webhookEvent.create({
         data: {
-          id: generateId(),
-          eventId: event.id,
+          id: rowId,
+          eventId: resolvedEventId ?? undefined,
           provider: 'RAZORPAY',
           payload: event as any,
           processed: false,
@@ -603,16 +609,17 @@ export class BillingService {
       });
     } catch (err: any) {
       if (
-        err?.code === 'P2002' ||
-        err?.message?.includes('Unique constraint') ||
-        err?.message?.includes('webhookevent_eventid_key')
+        resolvedEventId &&
+        (err?.code === 'P2002' ||
+          err?.message?.includes('Unique constraint') ||
+          err?.message?.includes('webhookevent_eventid_key'))
       ) {
         const existing = await this.prisma.webhookEvent.findUnique({
-          where: { eventId: event.id },
+          where: { eventId: resolvedEventId },
         });
 
         if (existing?.processed) {
-          return { processed: true, duplicate: true, eventId: event.id };
+          return { processed: true, duplicate: true, eventId: resolvedEventId };
         }
         duplicate = false;
       } else {
@@ -622,20 +629,26 @@ export class BillingService {
 
     // 2. Event Handling and marking processed inside transaction
     return this.prisma.$transaction(async (tx) => {
-      if (typeof tx.$queryRaw === 'function') {
+      if (resolvedEventId && typeof tx.$queryRaw === 'function') {
         try {
-          await tx.$queryRaw`SELECT id, processed FROM "WebhookEvent" WHERE "eventId" = ${event.id} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id, processed FROM "WebhookEvent" WHERE "eventId" = ${resolvedEventId} FOR UPDATE`;
         } catch {
           // Ignored if unsupported in mock environment
         }
       }
 
-      const existingRecord = await tx.webhookEvent.findUnique({
-        where: { eventId: event.id },
-      });
+      if (resolvedEventId) {
+        const existingRecord = await tx.webhookEvent.findUnique({
+          where: { eventId: resolvedEventId },
+        });
 
-      if (existingRecord?.processed) {
-        return { processed: true, duplicate: true, eventId: event.id };
+        if (existingRecord?.processed) {
+          return {
+            processed: true,
+            duplicate: true,
+            eventId: resolvedEventId,
+          };
+        }
       }
 
       const rzpSub = event.payload.subscription?.entity;
@@ -803,13 +816,13 @@ export class BillingService {
 
       // 3. Mark processed
       await tx.webhookEvent.update({
-        where: { eventId: event.id },
+        where: resolvedEventId ? { eventId: resolvedEventId } : { id: rowId },
         data: { processed: true },
       });
 
       return {
         processed: true,
-        eventId: event.id,
+        eventId: resolvedEventId ?? rowId,
         ...(duplicate ? { duplicate: true } : {}),
       };
     });
