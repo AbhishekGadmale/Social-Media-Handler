@@ -325,22 +325,56 @@ export default function BillingPage() {
                     )}
                   </div>
                   <p className="text-xs text-emerald-700 mt-1">
-                    Billed {subscription.billingInterval.toLowerCase()} • Renews on{' '}
+                    Billed {subscription.billingInterval.toLowerCase()} •{' '}
+                    {subscription.cancelAtPeriodEnd ? 'Ends on' : 'Renews on'}{' '}
                     {subscription.currentPeriodEnd
                       ? new Date(subscription.currentPeriodEnd).toLocaleDateString()
                       : 'end of cycle'}
                   </p>
                 </div>
               </div>
-              <Button
-                variant="outline"
-                className="text-red-600 border-red-200 hover:bg-red-50 text-xs"
-                onClick={() => setIsCancelModalOpen(true)}
-              >
-                Cancel Subscription
-              </Button>
+              {!subscription.cancelAtPeriodEnd && (
+                <Button
+                  variant="outline"
+                  className="text-red-600 border-red-200 hover:bg-red-50 text-xs"
+                  onClick={() => setIsCancelModalOpen(true)}
+                >
+                  Cancel Subscription
+                </Button>
+              )}
             </div>
           )}
+
+          {subscription?.cancelAtPeriodEnd &&
+            (subscription.status === 'ACTIVE' ||
+              subscription.status === 'PAST_DUE') && (
+              <div
+                className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex items-start gap-3"
+                role="status"
+                data-testid="banner-cancelling"
+              >
+                <AlertCircle
+                  className="w-5 h-5 text-amber-600 mt-0.5 flex-shrink-0"
+                  aria-hidden="true"
+                />
+                <div>
+                  <h3 className="text-sm font-semibold text-amber-900">
+                    Subscription Cancelling
+                  </h3>
+                  <p className="text-xs text-amber-700 mt-0.5">
+                    Your subscription is cancelling. Full access is retained until{' '}
+                    <span className="font-medium">
+                      {subscription.currentPeriodEnd
+                        ? new Date(
+                            subscription.currentPeriodEnd,
+                          ).toLocaleDateString()
+                        : 'the end of your current billing period'}
+                    </span>
+                    , and there will be no further charges.
+                  </p>
+                </div>
+              </div>
+            )}
 
           {subscription?.status === 'CANCELLED' && (
             <div
