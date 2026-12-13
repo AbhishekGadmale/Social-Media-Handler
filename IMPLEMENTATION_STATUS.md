@@ -7119,3 +7119,30 @@ PR head at approval: 4a848e36d31a471dfb2539bac4c8a19763517ef1 *(fix commit HEAD 
   - `docker compose --env-file .env.example config` and `docker compose -f docker-compose.staging.yml` (standalone & overlay) config checks: exited `0`, verifying `GSTIN` + `RAZORPAY_*` resolution on `api`.
   - Live API E2E tests (`apps/api/test/billing.e2e-spec.ts` against Postgres/Redis) run in GitHub Actions CI (`API E2E Tests`).
 PR head at approval: 19b7c44943644aaec264e12241ee9bba1550183c *(code/config fix commit HEAD prior to this §106 docs commit; update to the merge-approved head SHA if shifted)*
+
+## 107. Cancel-Subscription UX Banner & API Idempotency Guard (2026-12-13)
+
+- **Branch / Base / Code Commit**:
+  - Branch: `fix/billing-cancel-ux-idempotency`
+  - Base `main`: `35daa1b52c104886388368e924957d025e772810`
+  - Code/test fix commit (`git rev-parse HEAD` prior to docs commit): `bb6f98dc019d32d920d9b651dde99d3bc670c168`
+- **Root Cause (Verified in Live Testing 2026-12-13)**:
+  - **Web UX (`apps/web/src/app/[workspaceId]/billing/page.tsx`)**: Inside the `subscription.status === 'ACTIVE'` status card, `Cancel Subscription` and `"Renews on <date>"` rendered unconditionally without inspecting `subscription.cancelAtPeriodEnd`. Because `banner-cancelled` renders only once `status === 'CANCELLED'` is reached at period end, period-end cancellations left the `ACTIVE` card and `Cancel Subscription` button visible with no cancellation indicator.
+  - **API (`apps/api/src/modules/billing/billing.service.ts`)**: `BillingService.cancelSubscription` lacked an idempotency guard, so repeated clicks re-invoked `razorpayService.cancelSubscription` against Razorpay (triggering 3 Razorpay SMS confirmations).
+- **Fixes Applied**:
+  1. **Web (`apps/web/src/app/[workspaceId]/billing/page.tsx`, `+44/-10`)**:
+     - When `subscription.cancelAtPeriodEnd` is `true` and `status` is `'ACTIVE'` or `'PAST_DUE'`, hides the `Cancel Subscription` button and renders `data-testid="banner-cancelling"` (`role="status"`) stating the subscription is cancelling, full access is retained until `currentPeriodEnd`, and there will be no further charges.
+     - Updates the active card subtext to `"Ends on <date>"` (instead of `"Renews on <date>"`) when `subscription.cancelAtPeriodEnd` is `true`.
+     - Existing `banner-cancelled` (`status === 'CANCELLED'`) and founding-rate forfeiture modal warning remain unchanged.
+  2. **API (`apps/api/src/modules/billing/billing.service.ts`, `+7/-0`)**:
+     - Added an early return in `BillingService.cancelSubscription`: if `subscription.cancelAtPeriodEnd` is already `true` or `subscription.status === SubscriptionStatus.CANCELLED`, returns `subscription` immediately without calling `razorpayService.cancelSubscription` or updating the database row. First-cancel behavior (`cancelAtPeriodEnd`, `isFounding: false`, status retention on period-end cancel) is unchanged.
+- **Test Deltas**:
+  - `apps/web/src/app/[workspaceId]/billing/page.spec.tsx` (`+129/-0`, `+3` tests: `11 → 14` tests): added coverage verifying `banner-cancelling`, hidden `Cancel Subscription` button, and `"Ends on <date>"` card subtext on `ACTIVE` + `cancelAtPeriodEnd: true`; `banner-cancelling` on `PAST_DUE` + `cancelAtPeriodEnd: true`; and unchanged `banner-cancelled` without `banner-cancelling` on `CANCELLED`.
+  - `apps/api/src/modules/billing/billing.service.spec.ts` (`+54/-0`, `+2` tests: `24 → 26` tests in file, `95 → 97` across `src/modules/billing`): added coverage verifying a second `cancelSubscription` call when `cancelAtPeriodEnd` is already `true` invokes `razorpayService.cancelSubscription` and `prisma.subscription.update` only once total and returns the subscription, and calling `cancelSubscription` when `status === CANCELLED` makes zero Razorpay/Prisma update calls.
+- **Verification**:
+  - `pnpm --filter @agency-os/api test src/modules/billing`: exited `0`, **8/8 test files, 97/97 tests PASS**.
+  - `pnpm --filter @agency-os/web test 'src/app/[workspaceId]/billing/page.spec.tsx'`: exited `0`, **1/1 test file, 14/14 tests PASS**.
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 361/361 tests PASS**.
+  - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful** (on final production code prior to test file typo fix & docs).
+PR head at approval: bb6f98dc019d32d920d9b651dde99d3bc670c168 *(code/test fix commit HEAD prior to this §107 docs commit; update to the merge-approved head SHA if shifted)*
