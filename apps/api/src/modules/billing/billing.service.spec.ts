@@ -491,6 +491,60 @@ describe('BillingService', () => {
       });
       expect(cancelled.isFounding).toBe(false);
     });
+
+    it('is idempotent on second cancel call when cancelAtPeriodEnd is already true', async () => {
+      const firstSub = {
+        id: 'sub-1',
+        workspaceId: mockWorkspaceId,
+        razorpaySubscriptionId: 'sub_rzp_123',
+        isFounding: true,
+        cancelAtPeriodEnd: false,
+        status: SubscriptionStatus.ACTIVE,
+      };
+      const updatedSub = {
+        ...firstSub,
+        isFounding: false,
+        cancelAtPeriodEnd: true,
+        status: SubscriptionStatus.ACTIVE,
+      };
+
+      prismaMock.subscription.findUnique
+        .mockResolvedValueOnce(firstSub)
+        .mockResolvedValueOnce(updatedSub);
+      prismaMock.subscription.update.mockResolvedValueOnce(updatedSub);
+
+      const firstResult = await service.cancelSubscription(
+        mockWorkspaceId,
+        true,
+      );
+      const secondResult = await service.cancelSubscription(
+        mockWorkspaceId,
+        true,
+      );
+
+      expect(razorpayServiceMock.cancelSubscription).toHaveBeenCalledTimes(1);
+      expect(prismaMock.subscription.update).toHaveBeenCalledTimes(1);
+      expect(firstResult).toEqual(updatedSub);
+      expect(secondResult).toEqual(updatedSub);
+    });
+
+    it('returns existing subscription without calling Razorpay when status is already CANCELLED', async () => {
+      const cancelledSub = {
+        id: 'sub-1',
+        workspaceId: mockWorkspaceId,
+        razorpaySubscriptionId: 'sub_rzp_123',
+        isFounding: false,
+        cancelAtPeriodEnd: false,
+        status: SubscriptionStatus.CANCELLED,
+      };
+      prismaMock.subscription.findUnique.mockResolvedValue(cancelledSub);
+
+      const result = await service.cancelSubscription(mockWorkspaceId, true);
+
+      expect(razorpayServiceMock.cancelSubscription).not.toHaveBeenCalled();
+      expect(prismaMock.subscription.update).not.toHaveBeenCalled();
+      expect(result).toEqual(cancelledSub);
+    });
   });
 
   describe('Sequential Invoicing & 18% GST Math', () => {

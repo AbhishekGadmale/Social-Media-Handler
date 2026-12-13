@@ -496,6 +496,13 @@ export class BillingService {
       );
     }
 
+    if (
+      subscription.cancelAtPeriodEnd ||
+      subscription.status === SubscriptionStatus.CANCELLED
+    ) {
+      return subscription;
+    }
+
     if (subscription.razorpaySubscriptionId) {
       try {
         await this.razorpayService.cancelSubscription(

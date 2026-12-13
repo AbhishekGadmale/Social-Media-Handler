@@ -339,6 +339,142 @@ describe('BillingPage', () => {
     );
   });
 
+  it('shows cancelling banner, hides Cancel button, and shows "Ends on" text when cancelAtPeriodEnd is true on ACTIVE', async () => {
+    const periodEndIso = '2026-12-31T00:00:00Z';
+    const expectedDate = new Date(periodEndIso).toLocaleDateString();
+
+    mockApiGet.mockImplementation((url: string) => {
+      if (url.endsWith('billing')) {
+        return Promise.resolve({
+          workspaceId: 'ws-test-123',
+          subscription: {
+            id: 'sub-cancelling',
+            status: 'ACTIVE',
+            billingInterval: 'MONTHLY',
+            isFounding: false,
+            cancelAtPeriodEnd: true,
+            currentPeriodEnd: periodEndIso,
+            plan: {
+              code: 'STUDIO',
+              name: 'Studio',
+            },
+          },
+        });
+      }
+      if (url.includes('billing/plans')) {
+        return Promise.resolve(mockPlansResponse);
+      }
+      if (url.includes('billing/invoices')) {
+        return Promise.resolve(mockInvoicesResponse);
+      }
+      return Promise.resolve({});
+    });
+
+    render(<BillingPage />, { wrapper: createWrapper() });
+
+    const activeBanner = await screen.findByTestId('banner-active');
+    const cancellingBanner = screen.getByTestId('banner-cancelling');
+
+    expect(activeBanner).toBeInTheDocument();
+    expect(cancellingBanner).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /cancel subscription/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(activeBanner).getByText(`Billed monthly • Ends on ${expectedDate}`),
+    ).toBeInTheDocument();
+    expect(within(activeBanner).queryByText(/Renews on/i)).not.toBeInTheDocument();
+    expect(
+      within(cancellingBanner).getByText('Subscription Cancelling'),
+    ).toBeInTheDocument();
+    expect(
+      within(cancellingBanner).getByText(
+        new RegExp(expectedDate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(cancellingBanner).getByText(/access is retained until/i),
+    ).toBeInTheDocument();
+    expect(
+      within(cancellingBanner).getByText(/no further charges/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('banner-cancelled')).not.toBeInTheDocument();
+  });
+
+  it('shows cancelling banner when cancelAtPeriodEnd is true on PAST_DUE without showing CANCELLED banner', async () => {
+    const periodEndIso = '2026-12-31T00:00:00Z';
+
+    mockApiGet.mockImplementation((url: string) => {
+      if (url.endsWith('billing')) {
+        return Promise.resolve({
+          workspaceId: 'ws-test-123',
+          subscription: {
+            id: 'sub-past-due-cancelling',
+            status: 'PAST_DUE',
+            billingInterval: 'MONTHLY',
+            isFounding: false,
+            cancelAtPeriodEnd: true,
+            currentPeriodEnd: periodEndIso,
+            plan: {
+              code: 'STUDIO',
+              name: 'Studio',
+            },
+          },
+        });
+      }
+      if (url.includes('billing/plans')) {
+        return Promise.resolve(mockPlansResponse);
+      }
+      if (url.includes('billing/invoices')) {
+        return Promise.resolve(mockInvoicesResponse);
+      }
+      return Promise.resolve({});
+    });
+
+    render(<BillingPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByTestId('banner-cancelling')).toBeInTheDocument();
+    expect(screen.getByTestId('banner-readonly')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /cancel subscription/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('banner-cancelled')).not.toBeInTheDocument();
+  });
+
+  it('keeps existing CANCELLED banner unchanged without showing banner-cancelling', async () => {
+    mockApiGet.mockImplementation((url: string) => {
+      if (url.endsWith('billing')) {
+        return Promise.resolve({
+          workspaceId: 'ws-test-123',
+          subscription: {
+            id: 'sub-cancelled',
+            status: 'CANCELLED',
+            billingInterval: 'MONTHLY',
+            isFounding: false,
+            cancelAtPeriodEnd: true,
+            currentPeriodEnd: '2026-12-31T00:00:00Z',
+            plan: {
+              code: 'STUDIO',
+              name: 'Studio',
+            },
+          },
+        });
+      }
+      if (url.includes('billing/plans')) {
+        return Promise.resolve(mockPlansResponse);
+      }
+      if (url.includes('billing/invoices')) {
+        return Promise.resolve(mockInvoicesResponse);
+      }
+      return Promise.resolve({});
+    });
+
+    render(<BillingPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByTestId('banner-cancelled')).toBeInTheDocument();
+    expect(screen.queryByTestId('banner-cancelling')).not.toBeInTheDocument();
+  });
+
   it('renders specific error message when subscribe call fails', async () => {
     const user = userEvent.setup();
     const { ApiError } = await import('../../../lib/api/client');
