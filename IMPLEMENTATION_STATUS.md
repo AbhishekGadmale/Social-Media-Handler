@@ -7176,3 +7176,34 @@ PR head at approval: bb6f98dc019d32d920d9b651dde99d3bc670c168 *(code/test fix co
   - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
   - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
 PR head at approval: 6271a2f27ef7209850d5a7626c0ea2b7240220fa *(code/test fix commit HEAD prior to this §108 docs commit; update to the merge-approved head SHA if shifted)*
+
+## 109. Mobile UI/UX PR 1 of 5 — Workspace Shell Clip Trap, Drawer Breakpoint & Accounts/Dashboard Wrapping (2026-12-14)
+
+- **Branch / Base / Code Commit**:
+  - Branch: `fix/mobile-shell-and-accounts-wrap`
+  - Base `main`: `c55f8c8dbce03b89b322e8f4f1f3a7c49ceebb30`
+  - Code/test fix commit (`git rev-parse HEAD` prior to docs commit): `b78da7f776a6a76f9d9a7ff57516b1b21c271c57`
+  - Scope: `MUA-01`, `MUA-02`, `MUA-07` (`RC-1`, `RC-2` from `docs/ui-ux-mobile-audit-2026-12-14.md` in PR #123); responsiveness/layout fixes only, within existing Tailwind/design patterns.
+- **Changes Made**:
+  1. **Workspace Shell & Root Body (`apps/web/src/components/dashboard-shell.tsx`, `apps/web/src/app/layout.tsx`)**:
+     - Replaced the dual `overflow-hidden` clip traps in `DashboardShell` with `overflow-x-clip` (`min-w-0 min-h-0` on the content column and `<main>`), and added `overflow-x-clip` on `<body>` in `apps/web/src/app/layout.tsx`.
+     - Shifted persistent `w-64` sidebar engagement from `md:` to `lg:` (`lg:relative lg:translate-x-0`, with `lg:hidden` on the mobile header and drawer backdrop) so viewports `< 1024px` (including `768x1024` tablet) retain the slide-over drawer.
+     - Sized the hamburger button (`Open navigation menu`, `aria-expanded`) and new `lg:hidden` drawer Close button (`Close navigation menu`) at `min-h-11 min-w-11` (`>= 44x44px`), and added an `Escape` keydown listener to close the drawer when open.
+  2. **Accounts Connect Rows (`apps/web/src/app/[workspaceId]/accounts/page.tsx`)**:
+     - Updated both the header connect-button container and the empty-state connect-button container to stack/wrap (`flex-col sm:flex-row sm:flex-wrap`) with `w-full sm:w-auto` on all 8 Connect `<Button>`s so YouTube, LinkedIn, Facebook, and Instagram buttons are all visible and tappable down to `360px`.
+  3. **Dashboard Verification Banner (`apps/web/src/app/dashboard/page.tsx`)**:
+     - Updated the unverified-email resend `<form>` inside `[role="alert"]` to `flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto` with `w-full sm:w-auto min-w-0` email input and `w-full sm:w-auto shrink-0` submit button so it wraps inside the banner at `360px`/`390px` without overflowing.
+- **Test Deltas**:
+  - `apps/web/src/components/dashboard-shell.spec.tsx` (`+59/-0`, `7` tests total): added assertions for drawer toggle controls, `min-h-11 min-w-11` tap targets, `aria-expanded`, `Escape` closing, `overflow-x-clip`, and `lg:relative lg:translate-x-0`.
+  - `apps/web/src/app/[workspaceId]/accounts/page.spec.tsx` (`+21/-0`): added assertions for `w-full`, `sm:flex-wrap`, and `flex-col` responsive classes on the Connect button rows.
+  - `apps/web/src/app/dashboard/page.spec.tsx` (`+23/-0`, `8` tests total): added assertions for responsive wrap classes on the unverified-email resend form.
+- **Verification**:
+  - `pnpm --filter @agency-os/web test`: exited `0`, **32/32 test files, 364/364 tests PASS**.
+  - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful** (including Next.js 16.3.1 Turbopack build + TypeScript check).
+  - Live Chromium / Playwright verification on built `next start` (`127.0.0.1:3097`):
+    - **`360x740`**: `/dashboard` (`scrollWidth === innerWidth`: `360 === 360`; `alertR: 304`, `inputR: 287`, `btnR: 287`, stacked `inputTop: 173`, `btnTop: 215`), `/ws-1/accounts` (`360 === 360`; 4-btn header stacked `w: 296`, `l: 32..r: 328`; empty `w: 198`, `l: 81..r: 279`; `shellOvX: "clip"`, `colOvX: "clip"`), Drawer (`openBox: 44x44`, `closeBox: 44x44`, `escapeClosed: true`).
+    - **`390x844`**: `/dashboard` (`390 === 390`; `alertR: 334`, `inputR: 317`, `btnR: 317`), `/ws-1/accounts` (`390 === 390`; 4-btn header `w: 326`, `l: 32..r: 358`; empty `w: 228`, `l: 81..r: 309`), Drawer (`openBox: 44x44`, `closeBox: 44x44`, `escapeClosed: true`).
+    - **`768x1024`**: `/dashboard` (`768 === 768`; `alertR: 712`, `inputR: 606`, `btnR: 575`), `/ws-1/accounts` (`768 === 768`; 4-btn header `2x2` `w: 153..160`, `l: 410..583, r: 568..736`; empty `3+1` `t: 414` x3 + `t: 454` x1), Drawer (`openBox: 44x44`, `closeBox: 44x44`, `escapeClosed: true`).
+    - **`1440x900` (desktop regression baseline)**: `/dashboard` (`1440 === 1440`; inline `inputTop: 78`, `btnTop: 79`), `/ws-1/accounts` (`1440 === 1440`; 3-btn ACTIVE header single row `t: 46`, `l: 848..1170, r: 1001..1328`; 4-btn DISCONNECTED header `3+1` wrap `t: 36` & `t: 76`; empty single centered row `t: 353`, `l: 524..1012, r: 677..1172`), persistent desktop sidebar `sidebarWidth: 255`.
+PR head at approval: b78da7f776a6a76f9d9a7ff57516b1b21c271c57 *(code/test fix commit HEAD prior to this §109 docs commit; update to the merge-approved head SHA if shifted)*
