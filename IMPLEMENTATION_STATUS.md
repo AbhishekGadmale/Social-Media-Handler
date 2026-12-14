@@ -7146,3 +7146,33 @@ PR head at approval: 19b7c44943644aaec264e12241ee9bba1550183c *(code/config fix 
   - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
   - `pnpm turbo run build`: exited `0`, **7/7 tasks successful** (on final production code prior to test file typo fix & docs).
 PR head at approval: bb6f98dc019d32d920d9b651dde99d3bc670c168 *(code/test fix commit HEAD prior to this §107 docs commit; update to the merge-approved head SHA if shifted)*
+
+## 108. Server-Side PNG/WebP-to-JPEG Conversion & Capability Support for Instagram Publishing (2026-12-14)
+
+- **Branch / Base / Code Commit**:
+  - Branch: `fix/instagram-image-format-conversion`
+  - Base `main`: `6ea558bbce7b78b5df2a10e49d5b48aaa8229b3a`
+  - Code/test fix commit (`git rev-parse HEAD` prior to docs commit): `6271a2f27ef7209850d5a7626c0ea2b7240220fa`
+- **Root Cause (Verified in Live Testing 2026-12-13)**:
+  - Publishing a PNG image to Instagram failed publishability validation with HTTP 422 `MEDIA_TYPE_UNSUPPORTED` (`"MIME type image/png not supported for IMAGE_POST"`).
+  - `MetaProvider.getPublishingCapabilities()` (`packages/providers/meta/meta.provider.ts`) declared only `["image/jpeg"]` for Instagram `IMAGE_POST` and `["image/jpeg", "video/mp4", "video/quicktime"]` for `MULTI_IMAGE_POST`, and the Instagram single-image / carousel publish paths did not convert PNG or WebP assets into JPEG before signing URLs for Meta's JPEG-only Instagram Graph API.
+- **Changes Made & Call-Site Sweep**:
+  1. **Instagram Capabilities (`packages/providers/meta/meta.provider.ts`)**:
+     - Updated `IMAGE_POST.mimeTypes` to `["image/jpeg", "image/png", "image/webp"]` and `MULTI_IMAGE_POST.mimeTypes` to `["image/jpeg", "image/png", "image/webp", "video/mp4", "video/quicktime"]`.
+     - `PublishabilityValidator` (`apps/api/src/modules/publishing/domain/PublishabilityValidator.ts`) and `ExecutionValidator` (`apps/worker/src/publishing/execution.validator.ts`) consume `getPublishingCapabilities()` dynamically, so PNG and WebP pass publishability/execution validation while unsupported MIME types (`image/gif`, `image/svg+xml`, etc.) continue failing with `MEDIA_TYPE_UNSUPPORTED`.
+  2. **Server-Side Conversion & Auto-Crop (`packages/providers/meta/meta.provider.ts`)**:
+     - Added `isConvertibleToJpegMimeType` and extended `prepareInstagramImageKey` (used by `publishInstagramImage` and invoked from `publishInstagramCarousel` for `image/png` / `image/webp` carousel items) to stream the full source object, apply EXIF `.rotate()`, flatten transparency onto white (`#ffffff`), encode JPEG (`quality: 90`), preserve dimensions (`<key>/derived/converted.jpg`), and apply the existing `4:5` / `1.91:1` center-crop + `320px` minimum short-side rules (`<key>/derived/crop-<ratio>.jpg`) when out of range.
+     - Original R2 objects and DB rows remain untouched; in-range JPEG single images and JPEG/video carousel items pass through unchanged; Facebook capabilities/publish path and all other providers are unchanged.
+  3. **Call-Site Sweep**:
+     - Inspected `apps/web/src/components/media-uploader.tsx` (`JPEG, PNG, WEBP, MP4, PDF` already supported), `apps/web/src/app/[workspaceId]/publishing/new/page.tsx`, `apps/web/src/app/[workspaceId]/publishing/[postId]/page.tsx`, `apps/web/src/lib/publishing/validation.ts`, `packages/shared/src/publishing/failure-reasons.ts`, and `publishInstagramVideo` (no Reels `cover_url` image upload implemented); confirmed no JPEG-only restrictions or stale copy remain.
+- **Test Deltas**:
+  - `packages/providers/meta/meta.provider.publish.spec.ts` (`+165/-0`): added capability `mimeTypes` assertions plus tests for streamed `1:1` RGBA PNG → JPEG conversion, `1:1` WebP → JPEG conversion, `3:4` portrait PNG → `4:5` JPEG auto-crop, `2:1` landscape WebP → `1.91:1` JPEG auto-crop, and `<320px` short-side PNG rejection.
+  - `packages/providers/meta/meta.provider.carousel.spec.ts` (`+83/-0`): added mixed-format carousel test (`image/jpeg`, `image/png`, `image/webp`, `video/mp4`) verifying PNG/WebP conversion & crop via `putObject` while JPEG and video pass through untouched.
+  - `apps/api/src/modules/publishing/domain/PublishabilityValidator.spec.ts` (`+103/-0`): added tests verifying `image/png` and `image/webp` pass Instagram `IMAGE_POST` and `MULTI_IMAGE_POST` validation while `image/gif` and `image/svg+xml` fail with `MEDIA_TYPE_UNSUPPORTED`.
+- **Verification**:
+  - `pnpm --filter @agency-os/providers test`: exited `0`, **15/15 test files, 269/269 tests PASS**.
+  - `pnpm --filter @agency-os/api test src/modules/publishing/domain/PublishabilityValidator.spec.ts src/modules/publishing/services/publishing-application.service.spec.ts`: exited `0`, **2/2 test files, 113/113 tests PASS**.
+  - `pnpm --filter @agency-os/worker test src/publishing/publishing.processor.retry.spec.ts`: `4/4` PASS (`publishing.worker.spec.ts` requires Postgres `localhost:5432`, verified in CI `Tests`).
+  - `pnpm turbo run lint typecheck`: exited `0`, **15/15 tasks successful (`0` errors)**.
+  - `pnpm turbo run build`: exited `0`, **7/7 tasks successful**.
+PR head at approval: 6271a2f27ef7209850d5a7626c0ea2b7240220fa *(code/test fix commit HEAD prior to this §108 docs commit; update to the merge-approved head SHA if shifted)*
