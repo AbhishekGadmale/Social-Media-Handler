@@ -223,11 +223,12 @@ export default function AccountsPage() {
         </div>
 
         {!isLoading && !isError && accounts.length > 0 && (
-          <div className="flex flex-col items-end gap-2">
+          <div className="w-full sm:w-auto flex flex-col items-stretch sm:items-end gap-2">
             {canManage ? (
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:justify-end gap-2">
                 {!hasYoutube && (
                   <Button
+                    className="w-full sm:w-auto"
                     onClick={handleConnectYoutube}
                     disabled={
                       isConnectingYt ||
@@ -249,6 +250,7 @@ export default function AccountsPage() {
                 )}
                 {!hasLinkedin && (
                   <Button
+                    className="w-full sm:w-auto"
                     onClick={handleConnectLinkedin}
                     disabled={
                       isConnectingYt ||
@@ -270,6 +272,7 @@ export default function AccountsPage() {
                 )}
                 {!hasFacebook && (
                   <Button
+                    className="w-full sm:w-auto"
                     onClick={handleConnectFacebook}
                     disabled={
                       isConnectingYt ||
@@ -291,6 +294,7 @@ export default function AccountsPage() {
                 )}
                 {!hasInstagram && (
                   <Button
+                    className="w-full sm:w-auto"
                     onClick={handleConnectInstagram}
                     disabled={
                       isConnectingYt ||
@@ -395,9 +399,10 @@ export default function AccountsPage() {
             workspace yet.
           </p>
           {canManage ? (
-            <div className="mt-6 flex flex-col items-center gap-2">
-              <div className="flex gap-2">
+            <div className="mt-6 w-full sm:w-auto flex flex-col items-center gap-2">
+              <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:flex-wrap sm:justify-center gap-2">
                 <Button
+                  className="w-full sm:w-auto"
                   onClick={handleConnectYoutube}
                   disabled={
                     isConnectingYt ||
@@ -417,6 +422,7 @@ export default function AccountsPage() {
                   Connect YouTube
                 </Button>
                 <Button
+                  className="w-full sm:w-auto"
                   onClick={handleConnectLinkedin}
                   disabled={
                     isConnectingYt ||
@@ -436,6 +442,7 @@ export default function AccountsPage() {
                   Connect LinkedIn
                 </Button>
                 <Button
+                  className="w-full sm:w-auto"
                   onClick={handleConnectFacebook}
                   disabled={
                     isConnectingYt ||
@@ -455,6 +462,7 @@ export default function AccountsPage() {
                   Connect Facebook
                 </Button>
                 <Button
+                  className="w-full sm:w-auto"
                   onClick={handleConnectInstagram}
                   disabled={
                     isConnectingYt ||

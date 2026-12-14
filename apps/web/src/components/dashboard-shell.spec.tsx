@@ -332,4 +332,63 @@ describe("DashboardShell Verification Gate", () => {
       ).toBeInTheDocument();
     });
   });
+
+  describe("Mobile / Tablet Navigation Drawer Controls", () => {
+    it("opens drawer from menu button, closes via Close button and Escape, and exposes >=44px target classes", async () => {
+      mockApiGet.mockResolvedValue({
+        user: mockVerifiedUser,
+        memberships: mockMemberships,
+      });
+
+      const { container } = renderWithShell();
+
+      await waitFor(() => {
+        expect(screen.getByTestId("child-content")).toBeInTheDocument();
+      });
+
+      const openBtn = screen.getByRole("button", {
+        name: "Open navigation menu",
+      });
+      const closeBtn = screen.getByRole("button", {
+        name: "Close navigation menu",
+      });
+
+      expect(openBtn).toHaveAttribute("aria-expanded", "false");
+      expect(openBtn.className).toContain("min-h-11");
+      expect(openBtn.className).toContain("min-w-11");
+      expect(closeBtn.className).toContain("min-h-11");
+      expect(closeBtn.className).toContain("min-w-11");
+
+      // Shell uses overflow-x-clip (no horizontal overflow-hidden clip trap) and lg breakpoint for persistent sidebar
+      const shellRoot = container.firstElementChild as HTMLElement;
+      expect(shellRoot.className).toContain("overflow-x-clip");
+      expect(shellRoot.className).not.toContain("overflow-hidden");
+
+      const sidebar = screen.getByRole("navigation").closest(".fixed") as HTMLElement;
+      expect(sidebar.className).toContain("lg:relative");
+      expect(sidebar.className).toContain("lg:translate-x-0");
+      expect(sidebar.className).toContain("-translate-x-full");
+
+      // Open drawer
+      fireEvent.click(openBtn);
+      expect(openBtn).toHaveAttribute("aria-expanded", "true");
+      expect(sidebar.className).toContain("translate-x-0");
+
+      // Close via Close button
+      fireEvent.click(closeBtn);
+      expect(openBtn).toHaveAttribute("aria-expanded", "false");
+      expect(sidebar.className).toContain("-translate-x-full");
+
+      // Re-open, ignore non-Escape key, then close via Escape
+      fireEvent.click(openBtn);
+      expect(openBtn).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(openBtn).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(openBtn).toHaveAttribute("aria-expanded", "false");
+      expect(sidebar.className).toContain("-translate-x-full");
+    });
+  });
 });
