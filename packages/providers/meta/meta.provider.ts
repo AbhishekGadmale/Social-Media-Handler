@@ -414,13 +414,19 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
             supported: true,
             maxCount: 1,
             maxBytes: 8 * 1024 * 1024,
-            mimeTypes: ["image/jpeg"],
+            mimeTypes: ["image/jpeg", "image/png", "image/webp"],
           },
           MULTI_IMAGE_POST: {
             supported: true,
             maxCount: 10,
             maxBytes: 100 * 1024 * 1024,
-            mimeTypes: ["image/jpeg", "video/mp4", "video/quicktime"],
+            mimeTypes: [
+              "image/jpeg",
+              "image/png",
+              "image/webp",
+              "video/mp4",
+              "video/quicktime",
+            ],
           },
           VIDEO_POST: {
             supported: true,
@@ -720,10 +726,24 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
         const isVideo = media.mimeType.startsWith("video/");
         const mediaType = isVideo ? "VIDEO" : "IMAGE";
 
+        let imageStorageKey = media.key!;
+        if (!isVideo && this.isConvertibleToJpegMimeType(media.mimeType)) {
+          const prepared = await this.prepareInstagramImageKey(
+            media.key!,
+            mediaSource,
+            credentials.accessToken,
+            media.mimeType,
+          );
+          if ("failure" in prepared) {
+            return prepared.failure;
+          }
+          imageStorageKey = prepared.storageKey;
+        }
+
         let url: string;
         try {
           url = await mediaSource.getSignedReadUrl(
-            media.key!,
+            isVideo ? media.key! : imageStorageKey,
             this.INSTAGRAM_SIGNED_URL_TTL_SECONDS,
           );
         } catch (e: any) {
@@ -992,17 +1012,26 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
     return { storageKey: derivedKey };
   }
 
+  private isConvertibleToJpegMimeType(mimeType?: string): boolean {
+    const normalized = mimeType?.trim().toLowerCase();
+    return normalized === "image/png" || normalized === "image/webp";
+  }
+
   /**
-   * Validates single-image geometry and center-crops out-of-range images
-   * after applying EXIF orientation (portrait -> 4:5, landscape -> 1.91:1).
+   * Validates single-image geometry, converts PNG/WebP sources to JPEG, and
+   * center-crops out-of-range images after EXIF orientation (portrait -> 4:5,
+   * landscape -> 1.91:1).
    */
   private async prepareInstagramImageKey(
     mediaKey: string,
     mediaSource: IMediaContentSource,
     accessToken: string,
+    mimeType?: string,
   ): Promise<{ storageKey: string } | { failure: ProviderPublishFailure }> {
+    const declaredNeedsJpeg = this.isConvertibleToJpegMimeType(mimeType);
     let dims: ReturnType<typeof sizeOf> | null = null;
     let isOutOfRange = false;
+    let detectedNeedsJpeg = false;
     const chunks: Buffer[] = [];
 
     try {
@@ -1016,6 +1045,9 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
               const parsed = sizeOf(buffer);
               if (parsed && parsed.width && parsed.height) {
                 dims = parsed;
+                const parsedType = parsed.type?.toLowerCase();
+                detectedNeedsJpeg =
+                  parsedType === "png" || parsedType === "webp";
                 let width = parsed.width;
                 let height = parsed.height;
 
@@ -1031,8 +1063,8 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
 
                 isOutOfRange =
                   width * 100 < height * 80 || width * 100 > height * 191;
-                if (!isOutOfRange) {
-                  break; // Found in-range dimensions, exit stream early
+                if (!declaredNeedsJpeg && !detectedNeedsJpeg && !isOutOfRange) {
+                  break; // Found in-range JPEG dimensions, exit stream early
                 }
               }
             } catch {
@@ -1056,18 +1088,22 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
       };
     }
 
+    const needsJpegConversion = declaredNeedsJpeg || detectedNeedsJpeg;
+
     if (!dims || !dims.width || !dims.height) {
-      return {
-        failure: {
-          success: false,
-          failureCategory: "VALIDATION",
-          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
-          message: "Failed to determine image dimensions",
-        },
-      };
+      if (!declaredNeedsJpeg || chunks.length === 0) {
+        return {
+          failure: {
+            success: false,
+            failureCategory: "VALIDATION",
+            failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+            message: "Failed to determine image dimensions",
+          },
+        };
+      }
     }
 
-    if (!isOutOfRange) {
+    if (!needsJpegConversion && !isOutOfRange) {
       return { storageKey: mediaKey };
     }
 
@@ -1104,18 +1140,43 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
     }
 
     const baseKey = mediaKey.replace(/\/+$/, "");
+    const encodeJpeg = async (
+      pipeline: ReturnType<typeof sharp>,
+      derivedFilename: string,
+    ): Promise<{ storageKey: string } | { failure: ProviderPublishFailure }> => {
+      let jpegBuffer: Buffer;
+      try {
+        jpegBuffer = await (needsJpegConversion
+          ? pipeline.flatten({ background: "#ffffff" })
+          : pipeline
+        )
+          .jpeg({ quality: 90 })
+          .toBuffer();
+      } catch {
+        return {
+          failure: {
+            success: false,
+            failureCategory: "VALIDATION",
+            failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
+            message: "Failed to read image metadata",
+          },
+        };
+      }
+      return this.uploadDerivedInstagramJpeg(
+        `${baseKey}/derived/${derivedFilename}`,
+        jpegBuffer,
+        mediaSource,
+        accessToken,
+      );
+    };
+
     const isPortraitOut = orientedWidth * 100 < orientedHeight * 80;
     const isLandscapeOut = orientedWidth * 100 > orientedHeight * 191;
 
     if (!isPortraitOut && !isLandscapeOut) {
-      const orientedJpeg = await sharp(orientedBuffer)
-        .jpeg({ quality: 90 })
-        .toBuffer();
-      return this.uploadDerivedInstagramJpeg(
-        `${baseKey}/derived/oriented.jpg`,
-        orientedJpeg,
-        mediaSource,
-        accessToken,
+      return encodeJpeg(
+        sharp(orientedBuffer),
+        needsJpegConversion ? "converted.jpg" : "oriented.jpg",
       );
     }
 
@@ -1141,28 +1202,14 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
 
     const left = Math.floor((orientedWidth - cropWidth) / 2);
     const top = Math.floor((orientedHeight - cropHeight) / 2);
-    let croppedBuffer: Buffer;
-    try {
-      croppedBuffer = await sharp(orientedBuffer)
-        .extract({ left, top, width: cropWidth, height: cropHeight })
-        .jpeg({ quality: 90 })
-        .toBuffer();
-    } catch {
-      return {
-        failure: {
-          success: false,
-          failureCategory: "VALIDATION",
-          failureCode: "IMAGE_FORMAT_UNRECOGNIZED",
-          message: "Failed to read image metadata",
-        },
-      };
-    }
-
-    return this.uploadDerivedInstagramJpeg(
-      `${baseKey}/derived/crop-${cropLabel}.jpg`,
-      croppedBuffer,
-      mediaSource,
-      accessToken,
+    return encodeJpeg(
+      sharp(orientedBuffer).extract({
+        left,
+        top,
+        width: cropWidth,
+        height: cropHeight,
+      }),
+      `crop-${cropLabel}.jpg`,
     );
   }
 
@@ -1217,6 +1264,7 @@ export class MetaProvider implements ISocialProvider, IPublishingProvider {
       media.key!,
       mediaSource,
       credentials.accessToken,
+      media.mimeType,
     );
     if ("failure" in prepared) {
       return prepared.failure;

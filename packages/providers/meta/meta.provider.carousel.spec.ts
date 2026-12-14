@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { Readable } from "stream";
+import sharp from "sharp";
 import { MetaProvider } from "./meta.provider";
 import { ProviderCoordinationError } from "../core/errors";
 
@@ -502,6 +504,87 @@ describe("Instagram Carousel Publishing", () => {
 
       const searchParams = new URLSearchParams(url.split("?")[1]);
       expect(searchParams.get("creation_id")).toBe("parent-container-id-123");
+    });
+  });
+
+  describe("Mixed-Format Carousel Conversion", () => {
+    it("converts PNG and WebP carousel items to derived JPEGs while passing JPEG and video through untouched", async () => {
+      const squarePng = await sharp({
+        create: { width: 1080, height: 1080, channels: 4, background: { r: 200, g: 50, b: 50, alpha: 1 } },
+      })
+        .png()
+        .toBuffer();
+
+      const portraitWebp = await sharp({
+        create: { width: 900, height: 1200, channels: 3, background: { r: 50, g: 120, b: 200 } },
+      })
+        .webp()
+        .toBuffer();
+
+      const putObject = vi.fn().mockResolvedValue(undefined);
+      const getStream = vi.fn().mockImplementation(async (key: string) => {
+        if (key === "ws-1/item-1.png") return Readable.from([squarePng]);
+        if (key === "ws-1/item-2.webp") return Readable.from([portraitWebp]);
+        throw new Error(`Unexpected getStream for ${key}`);
+      });
+      const getSignedReadUrl = vi.fn().mockImplementation(async (key: string) => `https://signed.example.com/${encodeURIComponent(key)}`);
+
+      const mixedMediaSource: any = { getStream, getSignedReadUrl, putObject };
+      const context: any = {
+        onRemotePrepared: vi.fn().mockResolvedValue(undefined),
+        beforeFinalMutation: vi.fn().mockResolvedValue(undefined),
+      };
+
+      let childNum = 0;
+      mockFetch.mockImplementation(async () => ({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ id: `child-${++childNum}` }),
+      }));
+
+      const res = await provider.publish(
+        credentials,
+        {
+          attemptId: "att-mix",
+          targetId: "var-mix",
+          workspaceId: "ws-1",
+          externalAccountId: "ig-123",
+          content: "Mixed format carousel",
+          media: [
+            { key: "ws-1/item-0.jpg", mimeType: "image/jpeg", sizeBytes: 1000 },
+            { key: "ws-1/item-1.png", mimeType: "image/png", sizeBytes: squarePng.length },
+            { key: "ws-1/item-2.webp", mimeType: "image/webp", sizeBytes: portraitWebp.length },
+            { key: "ws-1/item-3.mp4", mimeType: "video/mp4", sizeBytes: 5000 },
+          ],
+          providerOptions: {},
+        },
+        mixedMediaSource,
+        context,
+      );
+
+      expect(res.success).toBe(true);
+      expect(putObject).toHaveBeenCalledTimes(2);
+
+      const [key1, buf1, mime1] = putObject.mock.calls[0];
+      expect(key1).toBe("ws-1/item-1.png/derived/converted.jpg");
+      expect(mime1).toBe("image/jpeg");
+      const meta1 = await sharp(buf1).metadata();
+      expect(meta1.format).toBe("jpeg");
+      expect(meta1.width).toBe(1080);
+      expect(meta1.height).toBe(1080);
+
+      const [key2, buf2, mime2] = putObject.mock.calls[1];
+      expect(key2).toBe("ws-1/item-2.webp/derived/crop-4x5.jpg");
+      expect(mime2).toBe("image/jpeg");
+      const meta2 = await sharp(buf2).metadata();
+      expect(meta2.format).toBe("jpeg");
+      expect(meta2.width).toBe(900);
+      expect(meta2.height).toBe(1125);
+
+      expect(getStream).toHaveBeenCalledTimes(2);
+      expect(getSignedReadUrl).toHaveBeenNthCalledWith(1, "ws-1/item-0.jpg", 300);
+      expect(getSignedReadUrl).toHaveBeenNthCalledWith(2, "ws-1/item-1.png/derived/converted.jpg", 300);
+      expect(getSignedReadUrl).toHaveBeenNthCalledWith(3, "ws-1/item-2.webp/derived/crop-4x5.jpg", 300);
+      expect(getSignedReadUrl).toHaveBeenNthCalledWith(4, "ws-1/item-3.mp4", 300);
     });
   });
 });
