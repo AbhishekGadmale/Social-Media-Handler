@@ -81,19 +81,22 @@ export default function Dashboard() {
                   Check your inbox for a verification link to access all workspace features.
                 </p>
               </div>
-              <form onSubmit={handleResend} className="flex items-center gap-2">
+              <form
+                onSubmit={handleResend}
+                className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto"
+              >
                 <input
                   type="email"
                   value={resendEmail || authData.user.email || ''}
                   onChange={(e) => setResendEmail(e.target.value)}
                   required
                   aria-label="Email for verification resend"
-                  className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-900 placeholder-gray-500 focus:border-blue-500 focus:outline-none focus:ring-blue-500"
+                  className="w-full sm:w-auto min-w-0 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-900 placeholder-gray-500 focus:border-blue-500 focus:outline-none focus:ring-blue-500"
                 />
                 <button
                   type="submit"
                   disabled={resendLoading}
-                  className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 disabled:bg-amber-400"
+                  className="w-full sm:w-auto shrink-0 rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 disabled:bg-amber-400"
                 >
                   {resendLoading ? 'Sending...' : 'Resend verification email'}
                 </button>

@@ -530,4 +530,25 @@ describe("AccountsPage - Meta (Facebook & Instagram) Connect Buttons", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   });
+
+  describe("AccountsPage - Responsive Connect Button Wrapping", () => {
+    it("applies responsive stack and flex-wrap classes to header and empty-state Connect button rows", async () => {
+      mockApiGet.mockResolvedValueOnce({ accounts: [] });
+      const { unmount } = render(<AccountsPage />, { wrapper: createWrapper("OWNER") });
+
+      const emptyYt = await screen.findByRole("button", { name: "Connect YouTube" });
+      expect(emptyYt.className).toContain("w-full");
+      expect(emptyYt.parentElement?.className).toContain("sm:flex-wrap");
+      unmount();
+
+      mockApiGet.mockResolvedValueOnce({
+        accounts: [createMockAccount({ provider: "FACEBOOK", status: "ACTIVE" })],
+      });
+      render(<AccountsPage />, { wrapper: createWrapper("OWNER") });
+
+      const headerYt = await screen.findByRole("button", { name: "Connect YouTube" });
+      expect(headerYt.className).toContain("w-full");
+      expect(headerYt.parentElement?.className).toContain("sm:flex-wrap");
+    });
+  });
 });

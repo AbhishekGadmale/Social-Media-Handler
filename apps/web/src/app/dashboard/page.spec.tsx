@@ -300,4 +300,27 @@ describe('Dashboard Page', () => {
       mockPush.mock.invocationCallOrder[0],
     );
   });
+
+  it('wraps unverified-email resend form controls cleanly within banner on narrow viewports', async () => {
+    mockApiGet.mockResolvedValueOnce({
+      user: {
+        id: 'user-2',
+        email: 'unverified@example.com',
+        name: 'Unverified User',
+        emailVerified: false,
+      },
+      memberships: [],
+    });
+
+    renderDashboard();
+
+    const emailInput = await screen.findByLabelText(/Email for verification resend/i);
+    const submitBtn = screen.getByRole('button', { name: /Resend verification email/i });
+    const formEl = emailInput.closest('form');
+
+    expect(formEl?.className).toContain('flex-col');
+    expect(formEl?.className).toContain('sm:flex-wrap');
+    expect(emailInput.className).toContain('w-full');
+    expect(submitBtn.className).toContain('w-full');
+  });
 });

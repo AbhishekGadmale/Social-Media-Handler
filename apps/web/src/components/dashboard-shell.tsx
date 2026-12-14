@@ -7,6 +7,7 @@ import { api, ApiError } from "../lib/api/client";
 import React, { useEffect, useState } from "react";
 import {
   Menu,
+  X,
   BarChart,
   Users,
   LogOut,
@@ -54,6 +55,17 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       }
     }
   }, [isLoading, authData, isValidWorkspace, memberships, router]);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isMobileMenuOpen]);
 
   const handleLogout = async () => {
     try {
@@ -215,11 +227,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const navItems = allNavItems.filter((item) => item.show ?? true);
 
   return (
-    <div className="flex h-screen bg-gray-50 overflow-hidden">
+    <div className="flex h-screen bg-gray-50 overflow-x-clip">
       {/* Mobile sidebar backdrop */}
       {isMobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-gray-600 bg-opacity-75 md:hidden transition-opacity"
+          className="fixed inset-0 z-40 bg-gray-600 bg-opacity-75 lg:hidden transition-opacity"
           onClick={() => setIsMobileMenuOpen(false)}
           aria-hidden="true"
         />
@@ -227,13 +239,13 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
       {/* Sidebar */}
       <div
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r transform transition-transform duration-200 ease-in-out md:relative md:translate-x-0 ${isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
+        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r transform transition-transform duration-200 ease-in-out lg:relative lg:translate-x-0 ${isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
       >
         <div className="flex flex-col h-full">
           {/* Workspace Switcher */}
-          <div className="relative border-b p-4">
+          <div className="relative border-b p-4 flex items-center gap-2">
             <button
-              className="flex items-center justify-between w-full p-2 bg-gray-50 hover:bg-gray-100 rounded-md text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="flex items-center justify-between flex-1 min-w-0 p-2 bg-gray-50 hover:bg-gray-100 rounded-md text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500"
               onClick={() =>
                 setIsWorkspaceSwitcherOpen(!isWorkspaceSwitcherOpen)
               }
@@ -253,6 +265,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                 className={`w-4 h-4 text-gray-500 transition-transform ${isWorkspaceSwitcherOpen ? "transform rotate-180" : ""}`}
                 aria-hidden="true"
               />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="lg:hidden inline-flex items-center justify-center min-h-11 min-w-11 shrink-0 rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              aria-label="Close navigation menu"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
             </button>
 
             {isWorkspaceSwitcherOpen && (
@@ -343,24 +363,26 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-x-clip">
         {/* Mobile Header */}
-        <header className="flex md:hidden items-center justify-between p-4 border-b bg-white">
+        <header className="flex lg:hidden items-center justify-between px-4 py-2 border-b bg-white shrink-0">
           <button
+            type="button"
             onClick={() => setIsMobileMenuOpen(true)}
-            className="text-gray-500 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-md p-1 -ml-1"
+            className="inline-flex items-center justify-center min-h-11 min-w-11 -ml-2 text-gray-500 hover:text-gray-900 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded-md"
             aria-label="Open navigation menu"
+            aria-expanded={isMobileMenuOpen}
           >
             <Menu className="h-6 w-6" aria-hidden="true" />
           </button>
-          <span className="font-semibold text-gray-900 truncate px-4">
+          <span className="font-semibold text-gray-900 truncate px-2">
             {currentMembership.workspace.name}
           </span>
-          <div className="w-6" /> {/* Spacer for centering */}
+          <div className="w-11 shrink-0" /> {/* Spacer for centering */}
         </header>
 
         {/* Main Content Scrollable Area */}
-        <main className="flex-1 overflow-y-auto">{children}</main>
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto">{children}</main>
       </div>
     </div>
   );
