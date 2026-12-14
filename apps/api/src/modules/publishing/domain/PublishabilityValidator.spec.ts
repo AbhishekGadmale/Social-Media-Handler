@@ -623,6 +623,109 @@ describe('PublishabilityValidator', () => {
       const result = await validator.validateTarget('ws-1', 'v1');
       expect(result.valid).toBe(true);
     });
+
+    it('accepts PNG and WebP images for IMAGE_POST', async () => {
+      for (const mimeType of ['image/png', 'image/webp']) {
+        const variant = makeMockVariant({
+          socialAccount: {
+            provider: 'instagram',
+            status: SocialAccountStatus.ACTIVE,
+            capabilities: ['POST_PUBLISH'],
+          },
+          post: {
+            media: [
+              {
+                media: {
+                  workspaceId: 'ws-1',
+                  mimeType,
+                  byteSize: 1000,
+                  status: 'READY',
+                },
+              },
+            ],
+          },
+        });
+        mockPrisma.postPlatformVariant.findFirst.mockResolvedValueOnce(variant);
+        const result = await validator.validateTarget('ws-1', 'v1');
+        expect(result.valid).toBe(true);
+      }
+    });
+
+    it('accepts mixed JPEG, PNG, and WebP images for MULTI_IMAGE_POST', async () => {
+      const variant = makeMockVariant({
+        socialAccount: {
+          provider: 'instagram',
+          status: SocialAccountStatus.ACTIVE,
+          capabilities: ['POST_PUBLISH'],
+        },
+        post: {
+          media: [
+            {
+              media: {
+                workspaceId: 'ws-1',
+                mimeType: 'image/jpeg',
+                byteSize: 1000,
+                status: 'READY',
+              },
+            },
+            {
+              media: {
+                workspaceId: 'ws-1',
+                mimeType: 'image/png',
+                byteSize: 1000,
+                status: 'READY',
+              },
+            },
+            {
+              media: {
+                workspaceId: 'ws-1',
+                mimeType: 'image/webp',
+                byteSize: 1000,
+                status: 'READY',
+              },
+            },
+          ],
+        },
+      });
+      mockPrisma.postPlatformVariant.findFirst.mockResolvedValueOnce(variant);
+      const result = await validator.validateTarget('ws-1', 'v1');
+      expect(result.valid).toBe(true);
+    });
+
+    it('still rejects unsupported image types (GIF, SVG) with MEDIA_TYPE_UNSUPPORTED', async () => {
+      for (const mimeType of ['image/gif', 'image/svg+xml']) {
+        const variant = makeMockVariant({
+          socialAccount: {
+            provider: 'instagram',
+            status: SocialAccountStatus.ACTIVE,
+            capabilities: ['POST_PUBLISH'],
+          },
+          post: {
+            media: [
+              {
+                media: {
+                  workspaceId: 'ws-1',
+                  mimeType,
+                  byteSize: 1000,
+                  status: 'READY',
+                },
+              },
+            ],
+          },
+        });
+        mockPrisma.postPlatformVariant.findFirst.mockResolvedValueOnce(variant);
+        const result = await validator.validateTarget('ws-1', 'v1');
+        expect(result.valid).toBe(false);
+        expect(result.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'MEDIA_TYPE_UNSUPPORTED',
+              message: `MIME type ${mimeType} not supported for IMAGE_POST`,
+            }),
+          ]),
+        );
+      }
+    });
   });
 
   describe('Workspace Billing & Read-Only Fence', () => {
