@@ -7207,3 +7207,29 @@ PR head at approval: 6271a2f27ef7209850d5a7626c0ea2b7240220fa *(code/test fix co
     - **`768x1024`**: `/dashboard` (`768 === 768`; `alertR: 712`, `inputR: 606`, `btnR: 575`), `/ws-1/accounts` (`768 === 768`; 4-btn header `2x2` `w: 153..160`, `l: 410..583, r: 568..736`; empty `3+1` `t: 414` x3 + `t: 454` x1), Drawer (`openBox: 44x44`, `closeBox: 44x44`, `escapeClosed: true`).
     - **`1440x900` (desktop regression baseline)**: `/dashboard` (`1440 === 1440`; inline `inputTop: 78`, `btnTop: 79`), `/ws-1/accounts` (`1440 === 1440`; 3-btn ACTIVE header single row `t: 46`, `l: 848..1170, r: 1001..1328`; 4-btn DISCONNECTED header `3+1` wrap `t: 36` & `t: 76`; empty single centered row `t: 353`, `l: 524..1012, r: 677..1172`), persistent desktop sidebar `sidebarWidth: 255`.
 PR head at approval: b78da7f776a6a76f9d9a7ff57516b1b21c271c57 *(code/test fix commit HEAD prior to this §109 docs commit; update to the merge-approved head SHA if shifted)*
+
+## 110. Strip Unknown Provider-Added Query Params on OAuth Callbacks (2026-12-21)
+
+- **Branch / Base / Code Commit**:
+  - Branch: `fix/oauth-callback-unknown-params`
+  - Base `main`: `5ceb95d8b462f06bf3190d9429e3859cbe126592`
+  - Code/test fix commit (`git rev-parse HEAD` prior to docs commit): `ee8adb9e5bc8960b145a643cf59e3328d97538f2`
+- **Bug & Root Cause (Found in Production 2026-12-21)**:
+  - Reconnecting YouTube in production failed at `GET /api/v1/oauth/youtube/callback?state=...&iss=https://accounts.google.com&authuser=0&prompt=...` with `BadRequestException: "property authuser should not exist, property prompt should not exist"`.
+  - Sweeping all API controllers, DTOs, and `apps/web/src` route handlers confirmed a single dynamic OAuth redirect callback endpoint serves every provider (`youtube`, `linkedin`, `facebook`, `instagram` via `ParseSocialProviderPipe`): `GET /api/v1/oauth/:provider/callback` in `apps/api/src/modules/oauth/oauth.controller.ts`, typed with `OAuthCallbackQueryDto` (`apps/api/src/modules/oauth/dto/oauth-callback-query.dto.ts`).
+  - `apps/api/src/main.ts` registers a global `ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })`. Because NestJS runs global pipes before parameter pipes, any undocumented query param added by an OAuth provider (such as Google's `authuser`/`prompt`) was rejected with HTTP `400`.
+- **Fix (Minimal, Scoped)**:
+  - `apps/api/src/modules/oauth/oauth.controller.ts`: replaced `@Query() query: OAuthCallbackQueryDto` on `callbackProvider` with a custom `@OAuthCallbackQuery(...)` param decorator (`createParamDecorator` returning `req.query`) paired with a route-local `new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: false, validateCustomDecorators: true })`.
+  - Because the global `ValidationPipe` defaults to `validateCustomDecorators: false`, it skips only this parameter while continuing to enforce `forbidNonWhitelisted: true` everywhere else in the API (including `apps/api/src/main.ts`, untouched).
+  - The parameter pipe still validates against `OAuthCallbackQueryDto` (untouched), stripping unknown provider-added query keys while keeping strict validation of `code`, `state`, `iss`, `scope`, `error`, and `error_description` as well as all existing state/CSRF/audit checks.
+- **Test Deltas**:
+  - `apps/api/src/modules/oauth/oauth.controller.spec.ts` (`+160/-0`): added an HTTP integration `describe` block using `supertest` and a Nest app configured with the global strict `ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })`, verifying:
+    - `youtube`, `linkedin`, `facebook`, and `instagram` callbacks succeed (`302`) when `iss`, `authuser`, `prompt`, `scope`, and `extra_provider_param` are present.
+    - Provider-denied (`error=access_denied`) callback with extra `authuser`/`prompt`/`iss`/`scope` succeeds (`302` to `/dashboard?error=oauth_failed`).
+    - Invalid callback queries (missing/empty/non-string `code`, missing/empty/non-string `state`, missing `state` on error callback) still fail with `400`.
+    - Non-callback endpoints (`POST /api/v1/workspaces/:workspaceId/oauth/discoveries/:discoveryId/select`) still reject unknown properties with `400` (`property unexpectedField should not exist`).
+  - `apps/api/src/validation.spec.ts` remains green unchanged (`OAuthCallbackQueryDto` itself still declares only the consumed allowlist fields).
+- **Verification**:
+  - `pnpm --filter @agency-os/api test src/modules/oauth/oauth.controller.spec.ts src/modules/oauth/oauth.service.spec.ts src/validation.spec.ts`: exited `0`, **3/3 test files, 84/84 tests PASS**.
+  - `pnpm turbo run lint typecheck build`: exited `0`, **18/18 tasks successful (`0` errors)**.
+PR head at approval: ee8adb9e5bc8960b145a643cf59e3328d97538f2 *(code/test fix commit HEAD prior to this §110 docs commit; update to the merge-approved head SHA if shifted)*
