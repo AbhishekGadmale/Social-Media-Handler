@@ -13,6 +13,9 @@ import {
   HttpCode,
   ParseUUIDPipe,
   Body,
+  ValidationPipe,
+  createParamDecorator,
+  ExecutionContext,
 } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { ParseSocialProviderPipe } from './pipes/parse-social-provider.pipe';
@@ -35,6 +38,11 @@ import { AuditAction } from '@agency-os/database';
 import { AuditService } from '../core/audit.service';
 import { getPublicApiUrl } from '../../config/public-url';
 import { getOrCreateCorrelationId } from '../core/correlation-id.utils';
+
+const OAuthCallbackQuery = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext) =>
+    ctx.switchToHttp().getRequest<Request>().query,
+);
 
 @Controller()
 export class OAuthController {
@@ -93,7 +101,18 @@ export class OAuthController {
   async callbackProvider(
     @Param('provider', ParseSocialProviderPipe)
     provider: SocialProvider,
-    @Query() query: OAuthCallbackQueryDto,
+    // Providers (e.g. Google/YouTube) append undocumented params like authuser/prompt.
+    // Custom decorator bypasses the global forbidNonWhitelisted pipe (validateCustomDecorators: false)
+    // so only this route strips unknown query keys while keeping strict DTO validation.
+    @OAuthCallbackQuery(
+      new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: false,
+        validateCustomDecorators: true,
+      }),
+    )
+    query: OAuthCallbackQueryDto,
     @Req() req: Request,
     @Res() res: Response,
   ) {

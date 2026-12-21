@@ -18,6 +18,7 @@ import { SocialProvider } from '@agency-os/database';
 
 import { AuditService } from '../core/audit.service';
 import { getLoggerToken } from 'nestjs-pino';
+import request from 'supertest';
 
 describe('OAuthController', () => {
   let controller: OAuthController;
@@ -643,6 +644,165 @@ describe('OAuthController', () => {
             errorDescription: 'The user cancelled the authorization request.',
           },
         }),
+      );
+    });
+  });
+
+  describe('callbackProvider HTTP query validation with global strict ValidationPipe', () => {
+    let app: Awaited<ReturnType<TestingModule['createNestApplication']>>;
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const discoveryId = '22222222-2222-4222-8222-222222222222';
+
+    beforeEach(async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [OAuthController],
+        providers: [
+          { provide: OAuthService, useValue: mockOAuthService },
+          { provide: AuditService, useValue: mockAuditService },
+          {
+            provide: getLoggerToken(OAuthController.name),
+            useValue: {
+              info: vi.fn(),
+              warn: vi.fn(),
+              error: vi.fn(),
+              debug: vi.fn(),
+              setContext: vi.fn(),
+            },
+          },
+        ],
+      })
+        .overrideGuard(AuthGuard)
+        .useValue({
+          canActivate: (ctx: ExecutionContext) => {
+            const req = ctx.switchToHttp().getRequest();
+            req.user = { id: 'user-123', emailVerified: true };
+            return true;
+          },
+        })
+        .overrideGuard(WorkspaceGuard)
+        .useValue({ canActivate: () => true })
+        .overrideGuard(PermissionGuard)
+        .useValue({ canActivate: () => true })
+        .overrideGuard(WorkspaceWritableGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
+
+      app = moduleRef.createNestApplication();
+      app.setGlobalPrefix('api');
+      app.useGlobalPipes(
+        new ValidationPipe({
+          whitelist: true,
+          transform: true,
+          forbidNonWhitelisted: true,
+        }),
+      );
+      await app.init();
+    });
+
+    afterEach(async () => {
+      await app.close();
+    });
+
+    it.each([
+      ['youtube', SocialProvider.YOUTUBE],
+      ['linkedin', SocialProvider.LINKEDIN],
+      ['facebook', SocialProvider.FACEBOOK],
+      ['instagram', SocialProvider.INSTAGRAM],
+    ])(
+      'strips unknown provider-added query params (authuser, prompt, etc.) for %s callback',
+      async (providerParam, expectedProvider) => {
+        mockOAuthService.handleOAuthCallback.mockResolvedValue({
+          workspaceId,
+          socialAccountId: 'account-123',
+          isNew: false,
+        });
+
+        const res = await request(app.getHttpServer())
+          .get(`/api/v1/oauth/${providerParam}/callback`)
+          .query({
+            code: 'auth-code',
+            state: 'valid-state',
+            iss: 'https://accounts.google.com',
+            authuser: '0',
+            prompt: 'consent',
+            scope: 'email profile',
+            extra_provider_param: 'ignored',
+          });
+
+        expect(res.status).toBe(302);
+        expect(res.headers.location).toBe(
+          `http://localhost:3000/${workspaceId}/accounts`,
+        );
+        expect(mockOAuthService.handleOAuthCallback).toHaveBeenCalledWith(
+          expectedProvider,
+          'user-123',
+          'valid-state',
+          'auth-code',
+          `http://localhost:3001/api/v1/oauth/${providerParam}/callback`,
+          expect.any(String),
+        );
+      },
+    );
+
+    it('accepts provider-denied callback with extra authuser/prompt params', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/oauth/youtube/callback')
+        .query({
+          error: 'access_denied',
+          error_description: 'User denied access',
+          state: 'valid-state',
+          iss: 'https://accounts.google.com',
+          authuser: '0',
+          prompt: 'none',
+          scope: 'email',
+        });
+
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe(
+        'http://localhost:3000/dashboard?error=oauth_failed',
+      );
+      expect(mockOAuthService.handleOAuthCallback).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing code', { state: 'valid-state', authuser: '0', prompt: 'none' }],
+      ['empty code', { code: '', state: 'valid-state', authuser: '0' }],
+      [
+        'non-string code',
+        { code: ['a', 'b'], state: 'valid-state', authuser: '0' },
+      ],
+      ['missing state', { code: 'auth-code', authuser: '0', prompt: 'none' }],
+      ['empty state', { code: 'auth-code', state: '', authuser: '0' }],
+      [
+        'non-string state',
+        { code: 'auth-code', state: ['a', 'b'], authuser: '0' },
+      ],
+      [
+        'missing state on error callback',
+        { error: 'access_denied', authuser: '0' },
+      ],
+    ])(
+      'still rejects invalid callback query (%s) with 400',
+      async (_label, query) => {
+        const res = await request(app.getHttpServer())
+          .get('/api/v1/oauth/youtube/callback')
+          .query(query);
+
+        expect(res.status).toBe(400);
+        expect(mockOAuthService.handleOAuthCallback).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps global forbidNonWhitelisted strict on non-callback endpoints', async () => {
+      const res = await request(app.getHttpServer())
+        .post(
+          `/api/v1/workspaces/${workspaceId}/oauth/discoveries/${discoveryId}/select`,
+        )
+        .send({ profileIds: ['p1'], unexpectedField: 'blocked' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toEqual(
+        expect.arrayContaining(['property unexpectedField should not exist']),
       );
     });
   });
